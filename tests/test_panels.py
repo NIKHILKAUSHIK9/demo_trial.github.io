@@ -1,4 +1,4 @@
-"""Phase 2 panel wiring tests (static: no browser needed). The behavioural check ran in Playwright against a live backend (see the Phase 2 report).
+"""Panel wiring tests (static: no browser needed).
 TERMINOLOGY: mount = <div id="panel-..."> placeholder in index.html that panels.js fills. WORKFLOW: every mount id used by panels.js must exist
 once in index.html, panels.js must load after app.js, the Streamlit inliner must include it, and the file must parse."""
 # ===================== GLOBAL CONFIGURATION =====================

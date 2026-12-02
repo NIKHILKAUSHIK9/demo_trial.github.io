@@ -1,4 +1,4 @@
-/* StarNest panels (Phase 2): front ends for the Phase-1 Python endpoints. Loaded after app.js (uses its globals: probeBackend, apiCall, apiOpen,
+/* StarNest panels: front ends for the Python-only endpoints (reliability, cluster rule, likelihood fit, velocities, binaries, dynamics). Loaded after app.js (uses its globals: probeBackend, apiCall, apiOpen,
    getTaskFilename, showToast, getPlotlyLayout, PLOTLY_CONFIG, Plotly).
    TERMINOLOGY  panel = one card mounted into a <div id="panel-..."> placeholder of index.html; backend-only = needs the Python server
                 (the in-browser engine has no equivalent), so without it the card shows a notice and its buttons do nothing.
@@ -10,7 +10,7 @@
   // ===================== GLOBAL CONFIGURATION =====================
   const CFG = {
     BORDERLINE_HALF_WIDTH: 0.10,   // |PMemb - cutoff| below this counts as "borderline"
-    UNSTABLE_FRAC: 0.9,            // mirrors main.py: member in < 90 % of the resampling draws
+    UNSTABLE_FRAC: 0.9,            // mirrors starnest/api.py: member in < 90 % of the resampling draws
     TABLE_ROWS: 15,                // rows shown in the on-page tables (full tables are downloadable / in the API reply)
     DEFAULT_N_RESAMPLE: 100, DEFAULT_MIN_CLUSTER: 10,
     DEFAULT_F_BIN: 0.5, DEFAULT_N_MC: 50, DEFAULT_N_SYNTH: 10000,
@@ -40,7 +40,7 @@
         <span class="text-[10px] text-accent-violet bg-accent-violet/10 border border-accent-violet/20 px-2 py-0.5 rounded-full">Python backend only</span>
       </div>
       <p class="text-[11px] text-gray-400 leading-relaxed">${subtitle}</p>
-      <div class="pn-notice hidden rounded-lg p-2.5 border border-amber-500/30 bg-amber-500/[0.06] text-[11px] text-amber-200"><i class="fas fa-plug mr-1"></i>This panel needs the Python backend. The in-browser engine has no equivalent, so nothing is computed here. Start the backend (<code>uvicorn main:app</code>) or use the Streamlit app in bridge mode.</div>
+      <div class="pn-notice hidden rounded-lg p-2.5 border border-amber-500/30 bg-amber-500/[0.06] text-[11px] text-amber-200"><i class="fas fa-plug mr-1"></i>This panel needs the Python backend. The in-browser engine has no equivalent, so nothing is computed here. Start the backend (<code>uvicorn starnest.api:app</code>) or use the Streamlit app in bridge mode.</div>
       ${body}
       <div class="pn-err hidden rounded-lg p-2.5 border border-red-500/40 bg-red-500/[0.07] text-xs text-red-200"></div>
       <div class="pn-out space-y-3"></div>

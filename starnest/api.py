@@ -1,7 +1,7 @@
 """
-main.py -- FastAPI server that runs the REAL StarNest modules for the StarNest front end.
-Run:   pip install -r requirements.txt fastapi uvicorn python-multipart
-       uvicorn main:app --host 127.0.0.1 --port 8000
+api.py -- FastAPI server that runs the REAL StarNest modules for the StarNest front end.
+Run:   pip install -e ".[api]"
+       uvicorn starnest.api:app --host 127.0.0.1 --port 8000
 The front end probes GET /api/health; if it answers, every analysis call goes here (real GMM-BIC, IRSA
 extinction, PARSEC isochrone, isochrone-based masses). Otherwise the page falls back to its in-browser engine.
 State is kept in memory PER VISITOR: the page served from '/' sets a cookie (sn_sid); every request is mapped to its own STATE.
@@ -250,7 +250,7 @@ def _csv(df, name):
 @app.get('/_stcore/health')
 @app.get('/healthz')
 def platform_health():
-    """Health probe for hosts that check the Streamlit path (Streamlit Community Cloud runs `streamlit run main.py` and serves this ASGI app)."""
+    """Health probe for hosts that check the Streamlit path (Streamlit Community Cloud runs streamlit_app/streamlit_app.py, which serves this ASGI app in-process)."""
     return Response('ok', media_type='text/plain')
 
 
@@ -609,7 +609,7 @@ def dl_imf_chi2():
     return _csv(STATE['imf_chi2'], 'IMF_chi2.csv')
 
 
-# ============================ Phase-1 endpoints (NEW; the routes above are unchanged) ============================
+# ============================ Analysis endpoints: binaries, dynamics, velocities, likelihood fit, reliability ============================
 def _stage2(name: str):
     """Analysis table + intrinsic isochrone + extinction meta, or a 400 that says which step is missing."""
     d = analysis_rows(name)

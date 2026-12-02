@@ -1,4 +1,4 @@
-"""Phase 3 (credibility) tests: citation metadata, placeholders, engine banner wiring, examples/verify.py.
+"""Metadata tests: citation metadata, placeholders, engine banner wiring, examples/verify.py.
 TERMINOLOGY: CFF = CITATION.cff (GitHub "Cite this repository"); Zenodo JSON = .zenodo.json; footer BibTeX = the constants in assets/js/footer.js.
 WORKFLOW: the software title / authors / version and the paper title / authors must be identical in every place they are written; no TODO or dead
 link may ship; verify.py must pass, fail, skip and refuse exactly as documented. The verify.py numbers below are SYNTHETIC test inputs (cluster name

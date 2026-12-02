@@ -1,5 +1,5 @@
 """
-cli.py -- batch runner: `python -m starnest run config.yaml` (Phase 2.4).
+cli.py -- batch runner: `python -m starnest run config.yaml`.
 
 TERMINOLOGY
   Config      : YAML file: output_dir, steps, defaults (one dict per step) and clusters (name, csv, optional per-step overrides).

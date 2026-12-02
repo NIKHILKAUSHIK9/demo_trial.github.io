@@ -1,4 +1,4 @@
-"""Phase 2.4 / 2.5 tests: batch CLI, manifest, figures, one-page report (synthetic cluster + MOCK grid; no network).
+"""Batch CLI tests: manifest, figures, one-page report (synthetic cluster + MOCK grid; no network).
 TERMINOLOGY: summary.csv = one row per cluster; manifest = run_manifest.json (parameters, versions, input SHA-256).
 WORKFLOW: build a small mock grid -> write config + synthetic raw CSV -> run the CLI -> check every promised output exists and is consistent with
 the web-app numbers; then check config errors (exit 2), a failing cluster (exit 1, others still processed) and the skip-on-failure logic."""
@@ -12,11 +12,11 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
 import pandas as pd
 import pytest
-import build_grid as BG
-import extinction_isochrone as EXT
-import parsec_grid as PG
+from starnest import build_grid as BG
+from starnest import extinction_isochrone as EXT
+from starnest import parsec_grid as PG
 from starnest import cli
-from test_phase1 import gaia_like
+from test_methods import gaia_like
 
 
 @pytest.fixture(scope='module')
@@ -72,7 +72,7 @@ def test_summary_matches_web_api_numbers(env):
     """The CLI must reproduce what the page shows: same app, same defaults."""
     import io
     from fastapi.testclient import TestClient
-    import main
+    import starnest.api as main
     d, csv = env
     c = TestClient(main.app)
     c.post('/api/upload-raw', files={'file': ('syn.csv', io.BytesIO(open(csv, 'rb').read()), 'text/csv')})

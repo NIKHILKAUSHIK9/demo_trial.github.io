@@ -1,4 +1,4 @@
-"""Phase-0 acceptance tests: synthetic cluster with a known mass-function slope + guards for 0.1-0.6.
+"""Core acceptance tests: synthetic cluster with a known mass-function slope + guards (label rule, completeness, approx_ML gate, no UI E(B-V) in stage 1).
 TERMINOLOGY: Gamma = slope of log dN/dlogM (Salpeter -1.35); alpha = 1 - Gamma; sigma = bootstrap std of Gamma.
 WORKFLOW: draw masses from a truncated Salpeter power law -> run IMF.compute_imf (MLE) -> require |Gamma - true| < 2 sigma;
 then check label rule, G_lim -> mass, approx_ML exclusion, completeness curve, and that stage 1 applies no UI E(B-V)."""
@@ -12,8 +12,8 @@ sys.path.insert(0, ROOT)
 import numpy as np
 import pandas as pd
 import pytest
-import gmm as G
-import imf as I
+from starnest import gmm as G
+from starnest import imf as I
 
 
 def draw_masses(n, gamma, lo, hi, rng):
@@ -111,7 +111,7 @@ def test_distance_window_excludes_nonpositive_and_outside():
 @pytest.fixture(scope='module')
 def client():
     from fastapi.testclient import TestClient
-    import main
+    import starnest.api as main
     return TestClient(main.app), main
 
 

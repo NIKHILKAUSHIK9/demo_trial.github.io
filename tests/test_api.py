@@ -1,5 +1,5 @@
-"""Phase 2.1 tests: session lock + request validation.
-TERMINOLOGY: session = per-visitor state in main._SESSIONS; 400 = client error whose `detail` must name the offending fields.
+"""API tests: session lock + request validation.
+TERMINOLOGY: session = per-visitor state in starnest.api._SESSIONS; 400 = client error whose `detail` must name the offending fields.
 WORKFLOW: hammer the session store from many threads -> require no exception and the SESSION_MAX bound; post bad bodies -> require 400 + field
 names; post the exact payloads the front end sends -> require they still validate."""
 # ===================== GLOBAL CONFIGURATION =====================
@@ -10,9 +10,9 @@ N_THREADS, N_ITER = 16, 400
 sys.path.insert(0, ROOT)
 import pytest
 from fastapi.testclient import TestClient
-import main
+import starnest.api as main
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
-from test_phase1 import gaia_like
+from test_methods import gaia_like
 
 c = TestClient(main.app)
 
@@ -82,6 +82,6 @@ def test_legacy_frontend_payloads_still_validate():
 
 
 def test_unset_keys_stay_absent_so_route_defaults_apply():
-    from schemas import RunGmmReq
+    from starnest.schemas import RunGmmReq
     assert RunGmmReq(filename='a').model_dump(exclude_unset=True) == {'filename': 'a'}
     assert RunGmmReq(filename='a', k=None).model_dump(exclude_unset=True) == {'filename': 'a', 'k': None}

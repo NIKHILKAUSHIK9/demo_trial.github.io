@@ -453,7 +453,7 @@ _PARSEC_CACHE: dict = {}
 
 def get_parsec(logage: float, mh: float, av: float = 0.0, cache_only: bool = False, cmd_url: str | None = None) -> dict:
     """Cached: dict(iso (named columns), raw (bytes incl. provenance), params, info, key).
-    TERMINOLOGY: local grid = A_V=0 isochrones pre-downloaded by build_grid.py, blended bilinearly in (logAge, [M/H]) and reddened analytically.
+    TERMINOLOGY: local grid = A_V=0 isochrones pre-downloaded by starnest.build_grid, blended bilinearly in (logAge, [M/H]) and reddened analytically.
     WORKFLOW: 1) cache; 2) PARSEC_SOURCE in (auto, grid): serve from the local grid (no network, so cache_only requests work too);
     3) grid missing / request outside it -> 'auto' falls back to CMD (reason kept in info['grid_note']), 'grid' raises; 4) CMD: one request per distinct (logAge, [M/H], A_V)."""
     key = (round(float(logage), 4), round(float(mh), 4), round(float(av), 3), cmd_url or CMD_URL)
@@ -485,7 +485,7 @@ def get_parsec(logage: float, mh: float, av: float = 0.0, cache_only: bool = Fal
 
 
 def fetch_age_grid_raw(lo: float, hi: float, dlogage: float, mh: float, av: float = 0.0) -> bytes:
-    """ONE CMD request: every isochrone logAge lo..hi (step dlogage) at a single [M/H]. Raw table bytes (used by build_grid.py)."""
+    """ONE CMD request: every isochrone logAge lo..hi (step dlogage) at a single [M/H]. Raw table bytes (used by starnest.build_grid)."""
     p = build_cmd_params(lo, mh, av)
     p.update(isoc_lageupp=f'{hi:.4f}', isoc_dlage=f'{dlogage:.4f}')
     n = int(round((hi - lo) / dlogage)) + 1
@@ -787,7 +787,7 @@ def fit_isochrone_ages(stars: pd.DataFrame, isos: dict, dm_prior: float, av_prio
                        dust_source: str = DUST_SOURCE) -> pd.DataFrame:
     """Run fit_isochrone_likelihood for several isochrones {logAge: iso0}; rows sorted by BIC.
     TERMINOLOGY: delta_BIC = BIC - min(BIC); > 10 = strong evidence against that age (Kass & Raftery 1995).
-    NOTE: PARSEC isochrones of different ages come from separate CMD requests, so this needs the grid (network) or Phase-2's local grid."""
+    NOTE: PARSEC isochrones of different ages come from separate CMD requests, so this needs the grid (network) or the local PARSEC grid."""
     rows = []
     for la, iso0 in isos.items():
         r = fit_isochrone_likelihood(stars, iso0, dm_prior, av_prior, dust_source)

@@ -1,5 +1,5 @@
 """
-parsec_grid.py -- local PARSEC isochrone grid: read, interpolate in (logAge, [M/H]), shift by A_V (Phase 2.2).
+parsec_grid.py -- local PARSEC isochrone grid: read, interpolate in (logAge, [M/H]), shift by A_V.
 
 TERMINOLOGY
   Grid node          : one isochrone stored at an exact (logAge, [M/H]) pair; the grid is A_V = 0 (intrinsic) only.

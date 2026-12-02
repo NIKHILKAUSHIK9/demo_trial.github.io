@@ -9,7 +9,7 @@ const COPIED_MS         = 2000;             // how long the "Copied!" state stay
 const WORKSPACE_PAGES   = { membership: 'Membership', isochrone: 'Isochrone', kinematics: 'Kinematics', imf: 'IMF' };
 
 // Software authors / title: keep identical to CITATION.cff and .zenodo.json. The paper is unpublished, so it is an @unpublished entry with a
-// note and no journal, volume or DOI; its title and author order must match CITATION.cff `references` (tests/test_phase3.py enforces both).
+// note and no journal, volume or DOI; its title and author order must match CITATION.cff `references` (tests/test_metadata.py enforces both).
 const BIBTEX_REPO = `@software{starnest_github_2026,
   author       = {Kaushik, Nikhil and Basur, Pryanshu and {Monu} and Prasad, Shruti and Panwar, Neelam and Kundu, Richa},
   title        = {{StarNest: Open-Source Web Pipeline for Open Star Cluster Photometry and Kinematics}},

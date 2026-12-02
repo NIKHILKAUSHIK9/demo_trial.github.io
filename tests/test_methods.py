@@ -1,4 +1,4 @@
-"""Phase-1 tests: every new module against a synthetic truth (isochrone = MOCK toy relation, because CMD is unreachable here).
+"""Method tests: binaries, dynamics, velocities, likelihood fit, reliability, each against a synthetic truth (isochrone = MOCK toy relation, so no network is needed).
 TERMINOLOGY: sigma_1D = intrinsic 1-D velocity dispersion; MSR = mass-segregation ratio; M_T = total cluster mass; truth = value used to
 generate the data. WORKFLOW: generate data with a known truth -> run the module -> require recovery within the stated tolerance."""
 # ===================== GLOBAL CONFIGURATION =====================
@@ -12,12 +12,12 @@ sys.path.insert(0, ROOT)
 import numpy as np
 import pandas as pd
 import pytest
-import binaries as B
-import dynamics as D
-import extinction_isochrone as E
-import gmm as G
-import imf as I
-import kinematics as K
+from starnest import binaries as B
+from starnest import dynamics as D
+from starnest import extinction_isochrone as E
+from starnest import gmm as G
+from starnest import imf as I
+from starnest import kinematics as K
 
 
 def toy_iso(n=60):
@@ -290,7 +290,7 @@ def test_fit_isochrone_ages_prefers_true_age_like_isochrone():
 @pytest.fixture(scope='module')
 def api():
     from fastapi.testclient import TestClient
-    import main
+    import starnest.api as main
     iso0 = toy_iso()
     def fake(logage, mh, av=0.0, cache_only=False, cmd_url=None):
         iso = iso0.copy(); iso['Gmag'] += E.AG_AV * av; iso['G_BPmag'] += E.ABP_AV * av; iso['G_RPmag'] += E.ARP_AV * av

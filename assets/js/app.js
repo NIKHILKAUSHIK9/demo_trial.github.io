@@ -570,7 +570,7 @@
       return { K, bic, cIdx, probs: best.resp.map(r => r[cIdx]), converged: best.converged, params: best.params, resp: best.resp };
     }
 
-    // ---- 3-D cluster map (mirrors kin3d() in main.py) --------------------------------------------------------------------
+    // ---- 3-D cluster map (mirrors kin3d() in starnest/api.py) --------------------------------------------------------------------
     // TERMS: sigma_d = d * e_Plx/Plx is the line-of-sight distance error of one star; sky position is known to ~mas, so the
     // error is purely radial -> a round cluster is smeared into a needle pointing at the Sun. Modes:
     //   precision : keep only stars with e_Plx/Plx <= maxFrac, distance 1000/Plx
@@ -608,7 +608,7 @@
       const med = [0, 1, 2].map(k => medianOf(P.map(p => p[k])));
       let diag = null;
       if (P.length >= 4) {                       // principal axis of the cloud vs line of sight (needle test)
-        const mu = [0, 1, 2].map(k => P.reduce((t, p) => t + p[k], 0) / P.length);     // covariance about the MEAN (same as np.cov in main.py)
+        const mu = [0, 1, 2].map(k => P.reduce((t, p) => t + p[k], 0) / P.length);     // covariance about the MEAN (same as np.cov in starnest/api.py)
         const Q = P.map(p => [p[0] - mu[0], p[1] - mu[1], p[2] - mu[2]]);
         const C = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
         Q.forEach(q => { for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) C[a][b] += q[a] * q[b] / Q.length; });

@@ -1,5 +1,5 @@
 """
-schemas.py -- Pydantic request models for the StarNest API (Phase 2.1).
+schemas.py -- Pydantic request models for the StarNest API.
 
 TERMINOLOGY
   Request model     : typed description of one JSON body. Pydantic checks types / ranges BEFORE the route runs.
@@ -10,7 +10,7 @@ TERMINOLOGY
 
 WORKFLOW
   1) FastAPI parses the JSON body into the model; 2) a type / range violation raises RequestValidationError;
-  3) main.py turns it into HTTP 400 whose `detail` names every offending field ("field: reason; ...") -- the front end already shows
+  3) api.py turns it into HTTP 400 whose `detail` names every offending field ("field: reason; ...") -- the front end already shows
   string details verbatim; 4) the route receives a plain dict identical in shape to the old `p: dict`.
 """
 from __future__ import annotations

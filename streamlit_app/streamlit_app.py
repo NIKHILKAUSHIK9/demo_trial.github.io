@@ -7,7 +7,7 @@ PROBE_TIMEOUT_MS = 20000            # first call wakes the Streamlit<->page brid
 # ================================
 # Streamlit Community Cloud front end for StarNest. ONE file to deploy; it picks the engine by itself:
 #   1. BACKEND_URL / STARNEST_BACKEND_URL set  -> the page calls that external FastAPI server (CORS, X-Session-Id).
-#   2. else, if main.py (FastAPI backend) imports -> BRIDGE mode: Streamlit runs the backend IN-PROCESS. The page is a
+#   2. else, if starnest.api (FastAPI backend) imports -> BRIDGE mode: Streamlit runs the backend IN-PROCESS. The page is a
 #      Streamlit component; each API call goes page -> setComponentValue -> this script -> FastAPI app (TestClient) ->
 #      component args -> page. No second port or server is needed (Community Cloud exposes only one port).
 #   3. else -> browser-only (in-browser GMM / kinematics / IMF; no IRSA / PARSEC).
@@ -29,11 +29,11 @@ def _secret() -> str:
 
 @st.cache_resource(show_spinner=False)
 def load_backend():
-    """FastAPI app of main.py wrapped in a TestClient, or None if it cannot be imported."""
+    """FastAPI app of starnest.api wrapped in a TestClient, or None if it cannot be imported."""
     try:
         sys.path.insert(0, str(ROOT))
         os.chdir(ROOT)
-        import main as sn_main
+        import starnest.api as sn_main
         from fastapi.testclient import TestClient
         return TestClient(sn_main.app, base_url="http://starnest.local", raise_server_exceptions=False)
     except Exception as e:  # missing dependency etc.

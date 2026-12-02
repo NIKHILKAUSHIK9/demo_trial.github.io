@@ -1,5 +1,5 @@
 """
-report.py -- figure export (PDF / PNG) and the one-page per-cluster report (Phase 2.5).
+report.py -- figure export (PDF / PNG) and the one-page per-cluster report.
 
 TERMINOLOGY
   Figure helper : an existing function that RETURNS a matplotlib Figure without touching pyplot / show() (gmm.make_gmm_figures, imf.plot_imf,

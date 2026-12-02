@@ -1,9 +1,9 @@
 """
-build_grid.py -- download the local PARSEC grid once, so the web app never needs CMD at run time (Phase 2.2).
+build_grid.py -- download the local PARSEC grid once, so the web app never needs CMD at run time.
 
-USAGE   python build_grid.py   (or: python -m starnest.build_grid)                      # real build from CMD 3.8 (needs internet; ~11 requests, resumable)
-        python build_grid.py --out data/parsec_grid.parquet --resume
-        python build_grid.py --mock --out /tmp/mock_grid.parquet     # synthetic grid for tests / CI ONLY (metadata source='MOCK', refused at run time)
+USAGE   python -m starnest.build_grid                                                         # real build from CMD 3.8 (needs internet; ~11 requests, resumable)
+        python -m starnest.build_grid --out data/parsec_grid.parquet --resume
+        python -m starnest.build_grid --mock --out /tmp/mock_grid.parquet     # synthetic grid for tests / CI ONLY (metadata source='MOCK', refused at run time)
 
 TERMINOLOGY
   Node           : one isochrone at an exact (logAge, [M/H]).  Grid = all nodes at A_V = 0 in the Gaia EDR3 (= DR3) Vega system.

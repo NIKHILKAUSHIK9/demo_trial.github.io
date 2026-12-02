@@ -1,4 +1,4 @@
-"""Phase 2.2 tests: local PARSEC grid (MOCK analytic isochrones -- CMD is unreachable in the sandbox, so real-PARSEC accuracy is NOT tested here).
+"""Local PARSEC grid tests (MOCK analytic isochrones -- real-PARSEC accuracy is NOT tested here; it needs a grid built from CMD).
 TERMINOLOGY: node = exact grid isochrone; off-grid = (logAge, [M/H]) between nodes; truth = the analytic mock evaluated directly.
 WORKFLOW: build a small mock grid once -> exact nodes must round-trip -> off-grid points must match truth -> A_V shift must use the MEASURED
 coefficients -> get_parsec must use the grid, fall back to CMD when the grid is absent / out of range, and refuse a MOCK grid by default."""
@@ -11,9 +11,9 @@ TOL_CMD_MAG, TOL_MASS_REL = 0.01, 0.01
 sys.path.insert(0, ROOT)
 import numpy as np
 import pytest
-import build_grid as BG
-import extinction_isochrone as EXT
-import parsec_grid as PG
+from starnest import build_grid as BG
+from starnest import extinction_isochrone as EXT
+from starnest import parsec_grid as PG
 
 
 @pytest.fixture(scope='module')
@@ -141,9 +141,9 @@ def test_compute_cmd_route_uses_grid(allow_mock, monkeypatch):
     """End to end: /compute-cmd must run with NO network when the grid covers the request."""
     import io
     from fastapi.testclient import TestClient
-    import main
+    import starnest.api as main
     sys.path.insert(0, os.path.join(ROOT, 'tests'))
-    from test_phase1 import gaia_like
+    from test_methods import gaia_like
     c = TestClient(main.app)
     d = gaia_like()
     assert c.post('/api/upload-raw', files={'file': ('syn.csv', io.BytesIO(d.to_csv(index=False).encode()), 'text/csv')}).status_code == 200

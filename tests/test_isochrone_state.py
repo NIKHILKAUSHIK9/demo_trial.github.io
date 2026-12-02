@@ -7,7 +7,7 @@ TERMINOLOGY
 WORKFLOW
   1) a fake PARSEC source that honours cache_only exactly like extinction_isochrone.get_parsec (cached -> served, else NetworkNotAllowed);
   2) replay the sequence that produced "Only 0 valid masses; need >= 20" in the browser: Apply -> change age / [M/H] -> run the IMF;
-  3) require the IMF (and the Phase-1 steps) to say the table is STALE and to work again after the next successful Apply;
+  3) require the IMF (and the binaries / dynamics steps) to say the table is STALE and to work again after the next successful Apply;
   4) static checks that the three front-end triggers in app.js are wired the way the fix needs."""
 # ===================== GLOBAL CONFIGURATION =====================
 import io
@@ -23,9 +23,9 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
 import pytest
 from fastapi.testclient import TestClient
-import main
+import starnest.api as main
 import starnest.extinction_isochrone as E
-from test_phase1 import gaia_like, toy_iso
+from test_methods import gaia_like, toy_iso
 
 APP_JS = open(os.path.join(ROOT, 'assets', 'js', 'app.js'), encoding='utf-8').read()
 
@@ -98,7 +98,7 @@ def test_auto_refresh_with_unfetched_isochrone_keeps_masses_and_marks_them_stale
     assert r.status_code == 400 and 'stale' in r.json()['detail'] and "Apply Extinction & Fetch PARSEC" in r.json()['detail']
     assert f"logAge {AGE}" in r.json()['detail']                               # says which isochrone the masses came from
     b = c.post('/api/compute-binaries', json=dict(filename=main.MEMBERS_NAME, n_mc=2, n_synth=500))
-    assert b.status_code == 400 and 'stale' in b.json()['detail']              # Phase-1 steps that need the isochrone refuse too
+    assert b.status_code == 400 and 'stale' in b.json()['detail']              # steps that need the isochrone refuse too
     assert cmd(c, True, **change)['workflow']['parsec']['state'] == 'done'     # the next real Apply repairs it
     assert imf(c).status_code == 200
 

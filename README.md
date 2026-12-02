@@ -1,12 +1,14 @@
 # StarNest
 
+[![CI](https://github.com/NIKHILKAUSHIK9/StarNest/actions/workflows/ci.yml/badge.svg)](https://github.com/NIKHILKAUSHIK9/StarNest/actions/workflows/ci.yml)
+
 **Photometry and kinematics of open star clusters with Gaia DR3**: from a raw Gaia cone-search CSV to cluster members, extinction, an isochrone fit, 3-D / proper-motion kinematics and a mass-function comparison, in one web app and as plain Python modules.
 
 | | |
 |---|---|
 | Live app | <https://starnest.streamlit.app/> |
 | Example cluster | UPK 545 (Gaia DR3 cone search, 71 830 sources) |
-| Language / stack | Python 3 (NumPy, pandas, SciPy, scikit-learn, Astropy/astroquery, FastAPI) + HTML/JS front end (Plotly) |
+| Language / stack | Python 3.10+ (NumPy, pandas, SciPy, scikit-learn, Astropy/astroquery, FastAPI) + HTML/JS front end (Plotly) |
 | Licence | MIT (see `LICENSE`) |
 
 ---
@@ -23,7 +25,8 @@
 8. [Team](#8-team)
 9. [How to cite](#9-how-to-cite)
 10. [References](#10-references)
-11. [Run the app offline on your own machine](#11-run-the-app-offline-on-your-own-machine)
+11. [Run the app on your own machine](#11-run-the-app-on-your-own-machine)
+12. [Local PARSEC grid, batch runs and tests](#12-local-parsec-grid-batch-runs-and-tests)
 
 ---
 
@@ -31,13 +34,13 @@
 
 | Stage | Question answered | Module |
 |---|---|---|
-| 1. Membership | Which stars belong to the cluster? | `gmm.py` |
-| 2. Extinction | How much dust lies in front of the cluster? | `extinction_isochrone.py` |
-| 3. Isochrone | Which PARSEC isochrone matches the colour-magnitude diagram (CMD)? | `extinction_isochrone.py` |
-| 4. Kinematics | What is the 3-D shape of the cluster and how do the stars move on the sky? | `kinematics.py` |
-| 5. Mass function | Does the stellar mass distribution follow Salpeter, Kroupa or Chabrier? | `imf.py` |
+| 1. Membership | Which stars belong to the cluster? | `starnest/gmm.py` |
+| 2. Extinction | How much dust lies in front of the cluster? | `starnest/extinction_isochrone.py` |
+| 3. Isochrone | Which PARSEC isochrone matches the colour-magnitude diagram (CMD)? | `starnest/extinction_isochrone.py` |
+| 4. Kinematics | What is the 3-D shape of the cluster and how do the stars move on the sky? | `starnest/kinematics.py` |
+| 5. Mass function | Does the stellar mass distribution follow Salpeter, Kroupa or Chabrier? | `starnest/imf.py` |
 
-`main.py` is the FastAPI back end that connects the modules to the web page (`index.html`, `assets/`). Each module has a **GLOBAL CONFIGURATION** block at the top, so thresholds and defaults can be changed in one place.
+`starnest/api.py` is the FastAPI back end that connects the modules to the web page (`index.html`, `assets/`). Each module has a **GLOBAL CONFIGURATION** block at the top, so thresholds and defaults can be changed in one place.
 
 ## 2. Workflow
 
@@ -166,7 +169,7 @@ The isochrone is requested from the CMD web service (PARSEC [10], [11]) in the G
 | `CHECK_DG_RANGE`, `CHECK_DC_RANGE` | 0.60 to 1.00; 0.25 to 0.65 | Expected shift of the reddened isochrone per unit A_V in G and in BP-RP | self-check that the server really applied A_V |
 | `CMD_TIMEOUT_S`, `ISO_RETRIES`, `ISO_WAIT_S`, `CMD_MIN_INTERVAL_S` | 180 s, 4, 5 s, 2 s | Network politeness for the shared server | retry only on connection errors |
 
-**Star types and masses** (`classify_star`, `derive_columns` in `main.py`): rough labels from the de-reddened CMD, used for colours and for excluding evolved stars from the mass function.
+**Star types and masses** (`classify_star`, `derive_columns` in `starnest/api.py`): rough labels from the de-reddened CMD, used for colours and for excluding evolved stars from the mass function.
 
 | Type | Rule (`M_G` = `M_G_corr`, `c` = `bp_rp_corr`) |
 |---|---|
@@ -201,7 +204,7 @@ Outputs: x, y, z, distance and `e_Plx/Plx` per star; the residual proper motion 
 | Parameter | Default | What it is | How it is used |
 |---|---|---|---|
 | `mass_min`, `mass_max` (`M_MIN_FLOOR`, `M_MAX_CAP`) | 0.08, 50 Msun | Mass range accepted | masses outside are dropped |
-| `include_companions` | off | Add companion masses (`MC_CompMass`) to the sample. The box is unchecked by default: no module produces `MC_CompMass` yet | needs your own `MC_CompMass` column |
+| `include_companions` | off | Add companion masses (`MC_CompMass`) to the sample. Unchecked by default. `MC_CompMass` is written by `POST /api/compute-binaries`, so run that step first; without the column the option is ignored | needs `MC_CompMass` |
 | `include_approx_ml` (`INCLUDE_APPROX_ML`) | off | Masses flagged `MC_Mass_src = approx_ML` (crude luminosity fallback, `Mass_quality = approx`) are excluded from the fit unless you opt in | quality gate |
 | `method` (`METHOD`) | `mle` | `mle`: truncated power-law maximum likelihood on [m_min, m_max], Gamma = 1 - alpha, sigma from `N_BOOT` = 1000 seeded bootstrap resamples. `binned`: the old Poisson-weighted line fit | slope and error |
 | `N_BINS` (`bins`) | auto | Number of log-mass bins; auto = `min(15, max(8, ceil(log2 N + 1)))` | equal-width bins in log10 M |
@@ -216,7 +219,7 @@ Outputs: x, y, z, distance and `e_Plx/Plx` per star; the residual proper motion 
 | `MF_LABEL_INITIAL`, `MF_LABEL_PRESENT`, `IMF_LOGAGE_SPLIT` | IMF / Present-Day Mass Function, 7.5 | Heading and plot title follow the age: log(age/yr) <= 7.5 -> "Initial Mass Function (IMF)", above -> "Present-Day Mass Function" (stellar evolution and dynamics have modified the observed mass function) | label |
 | `COMPLETENESS_G50`, `COMPLETENESS_W` | 17.2, 0.65 | Illustrative logistic completeness curve; **an assumption**, shown (flagged) only when no measured curve exists | display only |
 
-### 3.6 Web-service and session settings (`starnest/api.py`, entry point `main.py`)
+### 3.6 Web-service and session settings (`starnest/api.py`)
 
 | Parameter | Default | Meaning |
 |---|---|---|
@@ -243,41 +246,35 @@ IRSA and CMD are shared public services: the app caches results, spaces its requ
 ## 5. Repository layout
 
 ```
-starnest/                       Python package (pyproject.toml): every module below lives here
-  api.py                          FastAPI back end: sessions (locked), upload, routes, star types, masses
+starnest/                       Python package (pyproject.toml); no UI code, every module can be imported on its own
+  api.py                          FastAPI back end: per-visitor sessions, upload, routes, star types, masses
   schemas.py                      Pydantic request models (HTTP 400 naming the bad fields)
-  gmm.py                          Stage 1: quality cuts + GMM membership (+ reliability diagnostics)
-  extinction_isochrone.py         Stages 2-3: IRSA extinction + PARSEC isochrone + fit quality + likelihood fit
+  gmm.py                          Stage 1: quality cuts, GMM membership, reliability diagnostics
+  extinction_isochrone.py         Stages 2-3: IRSA extinction, PARSEC isochrone, fit quality, likelihood fit
   parsec_grid.py                  Local PARSEC grid: read, bilinear interpolation, A_V shift
-  build_grid.py                   One-off download of that grid from CMD 3.8 (python build_grid.py)
+  build_grid.py                   One-off download of that grid from CMD 3.8
   kinematics.py                   Stage 4: 3-D map, proper-motion vectors, velocities
   imf.py                          Stage 5: mass function and model comparison
   binaries.py, dynamics.py        Binary-aware masses; mass segregation, tidal radius, relaxation time, orbit
-  cli.py, report.py               Batch runner (python -m starnest run config.yaml); figure export and one-page report
-main.py, gmm.py, imf.py, ...    Thin compatibility shims: `import gmm` / `uvicorn main:app` still work (same module objects)
+  cli.py, report.py               Batch runner; figure export and one-page report
 index.html                      Web page (markup)
-assets/css/styles.css           Page style
-assets/js/app.js                Page logic, plots, in-browser fallback engine
-assets/js/panels.js             Python-backend-only panels (reliability, cluster rule, likelihood fit, velocities, binaries, dynamics)
-assets/js/footer.js             Two-mode footer + citation modal (BibTeX constants)
-assets/js/tailwind-config.js    Tailwind theme
+assets/                         css/styles.css; js/app.js (page logic, plots, in-browser fallback engine); js/panels.js (Python-only panels);
+                                js/footer.js (footer, citation modal); js/tailwind-config.js
 images/team/                    Team photos (file name = member name)
-streamlit_app/                  Streamlit Community Cloud entry point + bridge
+streamlit_app/                  Streamlit Community Cloud entry point, bridge and its requirements
 tests/                          pytest suite (runs offline)
-examples/                       Batch config, literature table template and verify.py (section 12.4)
+examples/                       Batch config, literature table template, verify.py (section 12.4)
 .github/workflows/ci.yml        pytest + ruff on every push
-pyproject.toml                  Package metadata, extras (api, orbit, dust, dev), ruff / pytest settings
-requirements.txt                Packages for the back end
+pyproject.toml                  Package metadata and dependencies (extras: api, orbit, dust, dev); ruff and pytest settings
+requirements.txt                `-e .[api]`: the same dependencies, for tools that look for this file name
 CITATION.cff, .zenodo.json      Citation metadata (GitHub "Cite this repository") and Zenodo archive metadata
 LICENSE                         MIT licence
 ```
 
-All modules are free of user-interface code and can be imported on their own.
-
 ## 6. Using the modules from Python
 
 ```python
-import gmm as GMM, kinematics as KIN, imf as IMF
+from starnest import gmm as GMM, kinematics as KIN, imf as IMF
 
 raw   = GMM.load_raw("UPK545.csv")
 clean = GMM.apply_quality_cuts(raw)                                   # section 3.1 cuts
@@ -291,7 +288,7 @@ imf = IMF.compute_imf(masses)                                         # masses: 
 print(imf.chi2)                                                       # reduced chi^2 per model
 ```
 
-Stage 2-3 functions (`apply_extinction`, `get_parsec`, `fit_quality`) are in `extinction_isochrone.py` and need internet access.
+Stage 2-3 functions (`apply_extinction`, `get_parsec`, `fit_quality`) are in `starnest.extinction_isochrone`; without the local grid they need internet access. Install from a clone with `pip install -e ".[api]"`: the web page and its assets are read from the repository folder (set `STARNEST_ROOT` to use another folder).
 
 ## 7. Limitations and assumptions
 
@@ -364,16 +361,16 @@ Results from StarNest are therefore not expected to reproduce numbers published 
 
 ---
 
-## 11. Run the app offline on your own machine
+## 11. Run the app on your own machine
 
-Use this guide if the hosted app is unavailable or too slow. "Offline" here means **on your own computer**: the page still downloads its display libraries (Tailwind, Plotly, GSAP, fonts) from the internet, and stages 2-3 contact IRSA and CMD, so an internet connection is needed for those. GMM, kinematics and the mass function run entirely on your machine.
+Use this guide if the hosted app is unavailable or too slow. It runs **on your own computer**, but the page still downloads its display libraries (Tailwind, Plotly, GSAP, fonts) from the internet, and stages 2-3 contact IRSA and CMD, so an internet connection is needed for those. GMM, kinematics and the mass function run entirely on your machine.
 
 ### 11.1 Requirements
 
 | Item | Needed |
 |---|---|
-| Python | 3.11 or newer (developed and tested with 3.13) |
-| Packages | listed in `requirements.txt` |
+| Python | 3.10 or newer (CI runs 3.10 and 3.12; developed with 3.13) |
+| Packages | declared in `pyproject.toml`; installed by `pip install -e ".[api]"` |
 | Browser | Any current Chrome, Edge, Firefox or Safari |
 | Data | your Gaia CSV (section 3.0) |
 
@@ -386,7 +383,7 @@ git clone https://github.com/NIKHILKAUSHIK9/StarNest.git
 cd StarNest
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+pip install -e ".[api]"
 ```
 
 **Windows (PowerShell)**
@@ -396,7 +393,7 @@ git clone https://github.com/NIKHILKAUSHIK9/StarNest.git
 cd StarNest
 py -m venv .venv
 .venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+pip install -e ".[api]"
 ```
 
 No git? Download the repository as a ZIP from GitHub, extract it, and open a terminal in the extracted folder.
@@ -404,7 +401,7 @@ No git? Download the repository as a ZIP from GitHub, extract it, and open a ter
 ### 11.3 Start the app
 
 ```bash
-uvicorn main:app --port 8000
+uvicorn starnest.api:app --port 8000
 ```
 
 Then open **http://localhost:8000** in your browser. The badge at the bottom of the page must read **"Engine: Python backend (PARSEC + IRSA)"**. Stop the app with `Ctrl + C`.
@@ -425,35 +422,35 @@ The workflow tracker on the Isochrone tab shows each network step (IRSA, PARSEC)
 
 | Goal | Command | Notes |
 |---|---|---|
-| Different port | `uvicorn main:app --port 8010` | open `http://localhost:8010` |
-| Auto-reload while editing code | `uvicorn main:app --reload` | development only |
+| Different port | `uvicorn starnest.api:app --port 8010` | open `http://localhost:8010` |
+| Auto-reload while editing code | `uvicorn starnest.api:app --reload` | development only |
 | Streamlit front end on your machine | `pip install -r streamlit_app/requirements.txt` then `streamlit run streamlit_app/streamlit_app.py` | same page, backend runs inside Streamlit |
 | Page only, no server | open `index.html` in the browser | GMM, kinematics and IMF run in the browser; IRSA and PARSEC are unavailable (badge: "Engine: in-browser") |
-| Use the back end with a page opened from a file | start `uvicorn main:app --port 8000`, then open `index.html` | the page finds `http://localhost:8000/api` by itself |
+| Use the back end with a page opened from a file | start `uvicorn starnest.api:app --port 8000`, then open `index.html` | the page finds `http://localhost:8000/api` by itself |
 
 ### 11.6 Troubleshooting
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `ModuleNotFoundError` | Packages not installed or the virtual environment is not active | activate `.venv`, run `pip install -r requirements.txt` |
+| `ModuleNotFoundError` | Packages not installed or the virtual environment is not active | activate `.venv`, run `pip install -e ".[api]"` |
 | `Address already in use` | Port 8000 is taken | use `--port 8010` |
 | Badge says "in-browser" | Back end not reachable | check the terminal for errors; open `http://localhost:8000/api/health` (should return JSON) |
 | Page looks unstyled or plots are missing | No internet for the CDN libraries | connect to the internet and reload |
 | IRSA or PARSEC step red, "connect timeout" | Network, proxy or IPv6 problem | set an environment variable before starting: `STARNEST_NO_PROXY=1` (ignore the system proxy), `STARNEST_PROXY=http://host:port` (force a proxy) or `STARNEST_IPV4_ONLY=1`; on Windows PowerShell use `$env:STARNEST_NO_PROXY="1"` |
 | PARSEC error "did not return an output file" | CMD server busy or rejected the parameters | read the message in the tracker; check `logAge` (6.6 to 10.13) and `[M/H]`; retry after a minute |
 | "Missing required columns" | The CSV lacks columns from section 3.0 | export all of them from VizieR |
-| Upload refused | File larger than 50 MB | raise `MAX_UPLOAD_MB` in `main.py` |
+| Upload refused | File larger than 50 MB | raise `MAX_UPLOAD_MB` in `starnest/api.py` |
 
 ### 11.7 Output files
 
 Downloads from the page are saved by your browser. The Python helpers (`save_members`, `save_kinematics`, `save_imf`, `save_outputs`) write to `./starnest_output/` (set by `OUT_DIR` in each module), always without the row index.
 
-## 12. Local PARSEC grid, batch runs and tests (Phase 2)
+## 12. Local PARSEC grid, batch runs and tests
 
 ### 12.1 Local PARSEC grid (no CMD request at run time)
 
 ```
-python build_grid.py            # once, needs internet: 11 CMD requests (+3 checks), resumable with --resume
+python -m starnest.build_grid   # once, needs internet: 11 CMD requests (+3 checks), resumable with --resume
 ```
 
 Writes `data/parsec_grid.parquet`: logAge 6.6-10.1 (step 0.05) x [M/H] -0.5..+0.5 (step 0.1), A_V = 0, Gaia EDR3 (= DR3) Vega system. `get_parsec()` then blends the 4 surrounding isochrones bilinearly (per evolutionary phase, equal normalised arc length in the HR diagram) and applies A_V analytically with the A_band/A_V coefficients **measured from CMD at build time** (stored in the file). The reddening self-check is kept, but for a grid isochrone it only tests that the shift lands in the expected range: it is not independent. The build also compares the interpolation with three off-grid CMD isochrones and stores the errors in the file (`interp_check`).

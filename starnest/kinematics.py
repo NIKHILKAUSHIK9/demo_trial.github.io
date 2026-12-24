@@ -52,6 +52,13 @@ MIN_RV_STARS = 3                # need at least this many RVs to trust the clust
 PERSPECTIVE_CORRECTION = True
 N_BOOT_KIN = 500                # bootstrap resamples for median v_out / v_az and for sigma_1D
 KIN_BOOT_SEED = 42
+PM_FLOOR_MAS_YR = 0.0           # default floor for a file whose epoch has no entry below (DR3: 0 = off; the DR3 value ~0.023 was never sourced, so it is not applied)
+PM_FLOOR_BY_EPOCH = {2017.5: 0.0041}   # Gaia DR4 (epoch J2017.5): RMS of the DR4 quasar proper-motion systematics at >1 deg smoothing = 4.1 uas/yr (Lindegren+2026,
+                                       # arXiv 2612.03167, Sect. 7.5 / Table 12; 3.2 at >10 deg, 3.5 at >5 deg). Cluster scales (< 1 deg) are NOT tabulated there
+                                       # (angular covariance: its Appendix E, not read), so this is the sourced scale nearest to a cluster, not a cluster-scale value.
+PM_ERR_INFLATION_BAND = (1.05, 1.3)    # DR4 formal uncertainties 'generally underestimated by a moderate factor, usually 1.05 to 1.3' (arXiv 2612.03167, Sect. 7.4);
+                                       # larger for large astrometric_gof_al. Used only as a sensitivity band (phase4_pm_sensitivity.py), never applied silently.
+PM_ERR_INFLATION = 1.0          # multiplies the catalogue e_pmRA / e_pmDE; 1 = as published. DR4 validation text: uncertainties can be underestimated by up to ~4x (calibrate with RUWE)
 MIN_STARS_DISP = 8              # fewer stars than this -> no dispersion fit
 DELTA_BIC_MIN = 10.0            # outlier mixture accepted only if BIC(single) - BIC(mixture) exceeds this
 ETA_VIRIAL = 10.0               # sigma_vir^2 = G M / (eta r_hm); eta ~ 10 for a Plummer-like cluster (Spitzer 1987; Fleck et al. 2006)
@@ -241,7 +248,8 @@ def half_number_radius_pc(ra, dec, d_pc) -> float:
 
 def compute_velocities(base: pd.DataFrame, eta: float = ETA_VIRIAL, plx_mode: str = VEL_PLX_MODE, epsi_max: float | None = EPSI_MAX,
                        perspective: bool = PERSPECTIVE_CORRECTION, mass_msun: float | None = None, n_boot: int = N_BOOT_KIN,
-                       seed: int = KIN_BOOT_SEED) -> dict:
+                       seed: int = KIN_BOOT_SEED, pm_floor: float | None = None, pm_err_inflation: float = PM_ERR_INFLATION,
+                       epoch: float | None = None, pm_err_inflation_ruwe: bool = False) -> dict:
     """Tangential velocities, outward / azimuthal motion and the intrinsic velocity dispersion of a member table.
     TERMINOLOGY: v = k mu / plx (km/s); v_out / v_az = residual velocity along / around the direction from the cluster centre; sigma_1D =
     intrinsic 1-D dispersion by maximum likelihood with each star's own error covariance; mixture = broad outlier component accepted when it
@@ -250,7 +258,13 @@ def compute_velocities(base: pd.DataFrame, eta: float = ETA_VIRIAL, plx_mode: st
     correction of the PMs (skipped and reported when fewer than MIN_RV_STARS RVs); 3) v = k mu / plx (star or cluster parallax);
     4) per-star 2x2 velocity covariance from e_pm and e_plx; 5) median v_out and v_az of the residual velocities with bootstrap errors;
     6) ML fit with one Gaussian and with the outlier mixture, choose by delta-BIC; 7) sigma error by bootstrap of the chosen model;
-    8) optional virial sigma if mass_msun is given."""
+    8) optional virial sigma if mass_msun is given.
+    SYSTEMATICS (pm_floor, mas/yr; pm_err_inflation; pm_err_inflation_ruwe): pm_floor=None takes PM_FLOOR_BY_EPOCH[epoch] (DR4: 0.0041; otherwise 0). The inflation
+    multiplies each star's PM error before step 4; pm_err_inflation_ruwe=True additionally multiplies by max(1, RUWE) per star (a convention, RUWE being a normalised
+    residual; NOT a published DR4 prescription; off by default). The floor is a spatially
+    CORRELATED systematic (constant over a cluster-sized patch), so it does not enter sigma_1D or v_out (both are measured relative to the cluster
+    mean); it is reported as an uncertainty on the cluster MEAN velocity (sys_mean_kms) and, as a worst case, sigma_1d_floor_indep_kms refits sigma with
+    the floor added in quadrature to every star as if it were independent (this can only lower sigma: a bound, not an estimate)."""
     d0 = base.dropna(subset=['RA_ICRS', 'DE_ICRS', 'Plx', 'pmRA', 'pmDE', 'e_pmRA', 'e_pmDE', 'e_Plx'])
     d0 = d0[d0['Plx'] > 0]
     notes = []
@@ -266,7 +280,10 @@ def compute_velocities(base: pd.DataFrame, eta: float = ETA_VIRIAL, plx_mode: st
         ra = np.where(ra < 180, ra + 360, ra)
     plx, e_plx = d0['Plx'].to_numpy(float), d0['e_Plx'].to_numpy(float)
     pmra, pmde = d0['pmRA'].to_numpy(float), d0['pmDE'].to_numpy(float)
-    e_ra, e_de = d0['e_pmRA'].to_numpy(float), d0['e_pmDE'].to_numpy(float)
+    infl = np.full(len(d0), float(pm_err_inflation))
+    if pm_err_inflation_ruwe and 'RUWE' in d0:
+        infl = infl * np.maximum(1.0, np.nan_to_num(d0['RUWE'].to_numpy(float), nan=1.0))   # per-star: errors scale with RUWE where RUWE > 1
+    e_ra, e_de = d0['e_pmRA'].to_numpy(float) * infl, d0['e_pmDE'].to_numpy(float) * infl
 
     rv_k = next((k for k in RV_COLUMNS if k in d0), None)
     rv_c, n_rv = float('nan'), 0
@@ -313,7 +330,19 @@ def compute_velocities(base: pd.DataFrame, eta: float = ETA_VIRIAL, plx_mode: st
         except Exception:
             continue
     sig_err = float(np.std(boots, ddof=1)) if len(boots) > 5 else float('nan')
-    out = dict(n=len(d0), rv_cluster_kms=rv_c, n_rv=n_rv, plx_mode=plx_mode, plx_cluster_mas=plx_c, notes=notes,
+    floor = float(PM_FLOOR_BY_EPOCH.get(epoch, PM_FLOOR_MAS_YR) if pm_floor is None else pm_floor)
+    sys_mean = float(PM_TO_KMS * floor / plx_c) if floor > 0 else 0.0
+    sig_floor = float('nan')
+    if floor > 0:                                                 # worst case: floor treated as an independent per-star error
+        Cf = C.copy()
+        Cf[:, 0, 0] += (kk * floor) ** 2
+        Cf[:, 1, 1] += (kk * floor) ** 2
+        try:
+            sig_floor = float(fit_dispersion(V, Cf, mixture=key, x0_sigma=best['sigma'])['sigma'])
+        except Exception:
+            notes.append('sigma refit with the floor did not converge')
+    out = dict(n=len(d0), epoch=epoch, pm_floor_mas_yr=floor, pm_err_inflation=float(pm_err_inflation), pm_err_inflation_ruwe=bool(pm_err_inflation_ruwe), sys_mean_kms=sys_mean,
+               sigma_1d_floor_indep_kms=sig_floor, rv_cluster_kms=rv_c, n_rv=n_rv, plx_mode=plx_mode, plx_cluster_mas=plx_c, notes=notes,
                v_out_kms=m_out, v_out_err=e_out, v_az_kms=m_az, v_az_err=e_az,
                sigma_1d_kms=best['sigma'], sigma_1d_err=sig_err, mixture_used=bool(use_mix), delta_bic=float(f1['bic'] - f2['bic']),
                single=f1, mixture=f2, mean_vx_kms=best['mu_x'], mean_vy_kms=best['mu_y'],

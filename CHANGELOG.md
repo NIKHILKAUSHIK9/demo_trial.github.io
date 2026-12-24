@@ -1,0 +1,29 @@
+# Changelog
+
+## 2.2.0 (2026-12)
+
+Gaia DR4 input path added. **The Phase 6 DR3-against-DR4 validation gate did not pass; DR4 support is experimental.** See README section 7.
+
+### Added
+- `starnest/gaia_release.py`: release adapter. DR4 per-star parallax bias subtracted, DR4 quality preset (RUWE < 1.4, Nper > 19, unreliable rows dropped, unvetted rows kept for membership but excluded from velocity fits), DR3 preset unchanged.
+- `dust_warning` field (`/api/compute-cmd` `meta`, `/api/fit-isochrone-likelihood`): SFD dust used at |b| < 5 deg.
+- `f_bin_pegged` and `fit_valid` fields in `/api/fit-isochrone-likelihood`: binary fraction at its bound.
+- `av_pegged` field in `/api/fit-isochrone-likelihood` (`lower` / `upper` / null, tolerance `AV_PEG_TOL` = 0.01 mag): the fitted A_V sits on its bound (`AV_BOUNDS` = 0..5), so the bound or the dust prior, not the CMD, set A_V and the isochrone distance. Flag only; the fit is unchanged. `phase6_compare.py` prints an informational row for it.
+- `phase6_kit/phase6_mh_rerun.py` (+ `RUN_MH_RERUN.bat`): exploratory re-run of the [M/H]-dependent steps with the literature [M/H] values; never re-scores the gate.
+- `phase4_kit/` and `phase6_kit/`: pre-registered DR3-against-DR4 comparison scripts and diagnostics (informational ones are labelled).
+- `SECURITY.md` (private vulnerability reporting, scope and documented design limits) and a cleaned repository tree (generated caches removed from the release).
+- Wider IMF slope search bounds (v1.0.0 pegged flat samples such as Haffner 14).
+
+### Known issues
+- Phase 6 gate failed for Haffner 14, NGC 2910 and Ruprecht 147 (distance), and for velocity dispersion in four clusters; the distance gate is too strict for clusters with small statistical error (v1.2: pre-register a systematic floor).
+- Absolute masses and slopes at |b| < 5 deg depend on the dust map (see `dust_warning`).
+- UPK 545: CMD extinction disagrees with GSP-Phot (unresolved).
+- Haffner 14: CMD age and A_V unconstrained.
+- Isochrone distances are bound-limited in places: NGC 2910 A_V sits on the upper bound (5.0) in both releases, and Melotte 111 on the lower bound (0.0) when [M/H] = 0.119. Agreement of d_iso with d_plx there is weak evidence (the distance-modulus prior is tied to the parallax).
+- d_iso of NGC 2910 DR4 depends on the assumed [M/H] (1601 pc at 0.0, 1244 pc at 0.20): the fit has more than one basin in A_V.
+
+## 1.1.0
+Tagged from an earlier repository state; its changes are not itemised in this file.
+
+## 1.0.0
+Initial release (Gaia DR3).

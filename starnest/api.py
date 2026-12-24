@@ -29,7 +29,7 @@ import uuid
 
 import numpy as np
 import pandas as pd
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -41,6 +41,7 @@ from . import extinction_isochrone as EXT
 from . import gmm as GMM
 from . import imf as IMF
 from . import kinematics as KIN
+from .gaia_release import ReleaseMismatch, gspphot_crosscheck, load_gaia_csv
 from .schemas import (BinariesReq, ComputeCmdReq, DynamicsReq, GmmDiagReq, ImfReq, IsoFitReq, KinematicsReq, RunGmmReq,
                      VelocitiesReq)
 
@@ -57,12 +58,12 @@ KEEP_ROWS_MAX = 250000
 SESSION_COOKIE = 'sn_sid'
 SESSION_MAX = 20                                               # sessions kept in memory (oldest idle one is dropped)
 SESSION_TTL_S = 6 * 3600                                       # idle time after which a session is dropped
-MAX_UPLOAD_MB = 50
+MAX_UPLOAD_MB = int(os.environ.get('STARNEST_MAX_UPLOAD_MB', 50))     # the public app keeps 50; the Phase 6 batch run sets a larger value (full-depth cone files are 100-250 MB)
 # =================================================================
 
 def _new_state() -> dict:
     return dict(files={}, members=None, analysis=None, iso=None, parsec=None, imf_bins=None, imf_chi2=None, name='Cluster',
-                completeness=None, iso0=None, ext=None, gmm_diag=None, gmm_res=None, binaries=None, velocities=None, dynamics=None, isofit=None, imf_res=None, iso_stale=None)
+                completeness=None, file_info={}, iso0=None, ext=None, gmm_diag=None, gmm_res=None, binaries=None, velocities=None, dynamics=None, isofit=None, imf_res=None, iso_stale=None)
 
 
 _SESSIONS: dict = {}                                           # sid -> {'s': state dict, 't': last use}
@@ -256,23 +257,36 @@ def platform_health():
 
 @app.get(API_PREFIX + '/health')
 def health():
-    return dict(status='ok', engine='python', modules=['gmm', 'extinction_isochrone', 'kinematics', 'imf'])
+    return dict(status='ok', engine='python', modules=['gmm', 'extinction_isochrone', 'kinematics', 'imf'],
+                releases=['DR3', 'DR4'], features=['release_adapter', 'dr4_cut_controls'])   # additive: the page enables its release controls from these
 
 
 @app.post(API_PREFIX + '/upload-raw')
-async def upload_raw(file: UploadFile = File(...)):
+async def upload_raw(file: UploadFile = File(...), release: str = Form('auto'), plx_correction: str = Form('auto'), phot_offset: str = Form('none')):
+    """Read a Gaia CSV. `release` = auto | DR3 | DR4; a value that contradicts the columns is refused (400). Reply keys are additive:
+    filename, n_rows (unchanged) + release, release_detected, schema, epoch, parallax_correction, missing_columns, warnings, completeness.
+    `plx_correction` = auto | bias_column | none (DR4 per-star parallax bias; DR3 is never corrected).
+    `phot_offset` = none | dr3_equivalent (optional DR4 -> DR3-scale photometric shift, G < 18 only; off by default)."""
     name = re.sub(r'[^A-Za-z0-9._-]', '_', os.path.basename(file.filename or 'upload.csv'))
     raw = await file.read()
     if len(raw) > MAX_UPLOAD_MB * 1024 * 1024:
         raise HTTPException(413, f'File larger than {MAX_UPLOAD_MB} MB.')
     try:
-        df = GMM.load_raw(io.BytesIO(raw))
+        df, info = load_gaia_csv(io.BytesIO(raw), release, plx_correction, phot_offset)
+    except ReleaseMismatch as e:
+        raise HTTPException(400, str(e))
     except Exception as e:
         raise HTTPException(400, f'Could not read CSV: {e}')
     if len(df) > KEEP_ROWS_MAX:
         raise HTTPException(413, f'File too large ({len(df)} rows > {KEEP_ROWS_MAX}).')
     STATE['files'][name] = df
-    return dict(filename=name, n_rows=len(df))
+    STATE['file_info'][name] = info
+    return dict(filename=name, n_rows=len(df), release=info['release'], release_detected=info['release_detected'], schema=info['schema'],
+                epoch=info['epoch'], parallax_correction=info['parallax_correction'], missing_columns=GMM.validate_columns(df),
+                target=info['target'], warnings=info['warnings'], completeness=info['completeness'],
+                parallax_bias_median=info.get('parallax_bias_median'), n_parallax_corrected=info.get('n_parallax_corrected'),
+                photometric_offset=info.get('photometric_offset', 'none'), photometric_offset_values=info.get('photometric_offset_values'),
+                photometric_offset_g_max=info.get('photometric_offset_g_max'), n_photometry_shifted=info.get('n_photometry_shifted'))
 
 
 @app.post(API_PREFIX + '/run-gmm')
@@ -282,9 +296,14 @@ def run_gmm(req: RunGmmReq):
     miss = GMM.validate_columns(raw)
     if miss:
         raise HTTPException(400, f'Missing required columns: {miss}')
-    q = dict(RUWE_MAX=_pv(p, 'ruwe_max', 1.6), E_PM_MAX=_pv(p, 'epmra_max', 0.1), E_PMRA_MAX=_pv(p, 'epmra_max', 0.1),
-             E_PMDE_MAX=_pv(p, 'epmde_max', 0.1), PLX_SNR_MIN=_pv(p, 'plx_err_min', 5.0),
-             GOFAL_MAX=_pv(p, 'gofal_max', 3.0), NPER_MIN=_pv(p, 'nper_min', 10.0))
+    finfo = STATE['file_info'].get(p['filename']) or {}
+    release = finfo.get('release') or 'DR3'
+    preset_name = 'DR3' if p.get('quality_preset') == 'dr3' else release            # 'dr3' forces the DR3-equivalent cuts on a DR4 file (sensitivity run)
+    pre = GMM.quality_for(preset_name)
+    q = dict(RUWE_MAX=_pv(p, 'ruwe_max', pre['RUWE_MAX']), E_PM_MAX=_pv(p, 'epmra_max', pre['E_PM_MAX']), E_PMRA_MAX=_pv(p, 'epmra_max', pre['E_PM_MAX']),
+             E_PMDE_MAX=_pv(p, 'epmde_max', pre['E_PM_MAX']), PLX_SNR_MIN=_pv(p, 'plx_err_min', pre['PLX_SNR_MIN']),
+             GOFAL_MAX=_pv(p, 'gofal_max', pre['GOFAL_MAX']), NPER_MIN=_pv(p, 'nper_min', pre['NPER_MIN']), DROP_UNRELIABLE=_pv(p, 'drop_unreliable', pre['DROP_UNRELIABLE']),
+             KEEP_UNVETTED=_pv(p, 'keep_unvetted', pre['KEEP_UNVETTED']))
     clean = GMM.apply_quality_cuts(raw, q)
     try:
         res = GMM.run_gmm(clean, distance_lit_pc=_pv(p, 'distance_lit', 341.0), half_width_pc=_pv(p, 'half_width', 195.5),
@@ -325,6 +344,7 @@ def run_gmm(req: RunGmmReq):
 
     members, field = enrich(res.members), res.non_members
     STATE['members'], STATE['analysis'], STATE['iso'], STATE['parsec'] = members, None, None, None
+    STATE['epoch'] = finfo.get('epoch')                                       # astrometric epoch of the raw file (J2016.0 / J2017.5), shown on kinematics outputs
     STATE['iso0'], STATE['ext'], STATE['iso_stale'] = None, None, None
     STATE['gmm_res'], STATE['binaries'], STATE['velocities'], STATE['dynamics'], STATE['isofit'], STATE['imf_res'] = res, None, None, None, None, None
     # measured completeness: quality-cut survivors / raw stars, both inside the same distance window (see gmm.completeness_curve)
@@ -334,7 +354,7 @@ def run_gmm(req: RunGmmReq):
         # same cluster-compatible subset on both sides of the ratio: raw (before quality cuts) vs cleaned (after)
         raw_win = GMM.cluster_compatible(raw_win, res.members)
         clean_win = GMM.cluster_compatible(clean_win, res.members)
-    STATE['completeness'] = GMM.completeness_curve(raw_win, clean_win, frac=p.get('complete_frac'))
+    STATE['completeness'] = GMM.completeness_curve(raw_win, clean_win, bins=GMM.G_BINS_BY_RELEASE.get(release, GMM.G_BINS), frac=p.get('complete_frac'))
     STATE['completeness']['prefiltered'] = bool(GMM.COMPLETE_PREFILTER and p.get('complete_prefilter', True) is not False)
     STATE['name'] = os.path.splitext(p['filename'])[0]
     ra, de, col, g = GMM.COL['ra'], GMM.COL['dec'], GMM.COL['color'], GMM.COL['gmag']
@@ -354,7 +374,11 @@ def run_gmm(req: RunGmmReq):
                    cluster_component=res.cluster_component, components=res.components, k_table=res.k_table,
                    methods=dict(engine='scikit-learn ' + sklearn.__version__ + ' GaussianMixture(full)', optimizer=optimizer_used, tol=(GMM.GMM_TOL if optimizer_used == 'converged' else 1e-3), max_iter=(GMM.GMM_MAX_ITER if optimizer_used == 'converged' else 100), n_init=GMM.N_INIT, reg_covar=1e-6, random_state=GMM.RANDOM_STATE, k_mode=('fixed' if p.get('k') else 'BIC over 2..6'), cutoff=_pv(p, 'cutoff', 0.5), distance_lit=_pv(p, 'distance_lit', 341.0), half_width=_pv(p, 'half_width', 195.5), plx_zp=zp), members=s['n_members'], field=s['n_non_members'], threshold=_pv(p, 'cutoff', 0.5),
                    mss_metric=round(s['mss'], 4), median_plx=round(s['median_plx'], 4) if math.isfinite(s['median_plx']) else 0,
-                   distance_from_members_pc=round(dist, 1) if math.isfinite(dist) else 0),
+                   distance_from_members_pc=round(dist, 1) if math.isfinite(dist) else 0,
+                   release=release, quality_preset=preset_name, quality_used={k: v for k, v in q.items() if k not in ('E_PMRA_MAX', 'E_PMDE_MAX')},
+                   parallax_correction=finfo.get('parallax_correction', 'none'), unvetted=GMM.unvetted_report(raw),
+                   photometric_offset=finfo.get('photometric_offset', 'none'), gspphot=gspphot_crosscheck(members),
+                   file_completeness=finfo.get('completeness'), file_warnings=finfo.get('warnings', [])),
         classification_counts=members['Star_Type'].value_counts().to_dict())
     return _none(out)
 
@@ -460,6 +484,9 @@ def compute_cmd(req: ComputeCmdReq):
     else:
         isochrone = dict(color=[], mag=[], rows=[], source='none')
         wf['fit'] = dict(state='pending')
+    meta['dust_warning'] = EXT.dust_warning(members, meta.get('mode'))     # additive; None when E(B-V) is typed or |b| >= EXT.DUST_WARN_B_DEG
+    if meta['dust_warning']:
+        notes.append(meta['dust_warning'])
     meta.update(engine='python', note=' '.join(notes), workflow=wf, plot_space='reddened' if reddened else 'intrinsic', A_V_sent=av_send)
     out = dict(empirical=dict(color=d[cx].tolist(), mag=d[my].tolist(), star_type=d['Star_Type'].tolist(),
                               bprp_corr_ok=d['bprp_corr_ok'].tolist()),
@@ -509,6 +536,9 @@ def _fit_limit(p: dict, a_src: str | None):
     if measured is not None:
         info['source'] = 'measured'
         return measured['logm'], info
+    if comp is not None and not np.isfinite(comp['g_lim']) and not info['note']:
+        info['note'] = ('The completeness curve gave no G_lim (no bin with enough stars passes the retained-fraction threshold): '
+                        'the fit uses the config default limit, which is not a measurement.')
     if not info['note']:
         info['note'] = 'No measured completeness available (needs stage-1 members + fetched PARSEC isochrone); using the config default.'
     return IMF.FIT_MIN_LOGM, info
@@ -693,22 +723,31 @@ def compute_binaries(req: BinariesReq):
     if mass and mass.get('alpha') is not None and min(abs(mass['alpha'] - IMF.ALPHA_BOUNDS[0]), abs(mass['alpha'] - IMF.ALPHA_BOUNDS[1])) < 1e-3:
         warns.append('The mass-function slope hit its bound, so the unseen-mass and white-dwarf extrapolations in M_T are not meaningful.')
     out = dict(n=int(len(tab)), n_binary=int(tab['is_binary'].sum()), observed_binary_fraction=float(tab['is_binary'].mean()),
-               n_unmatched=n_un, mass=mass, note=note, warnings=warns,
+               n_unmatched=n_un, mass=mass, note=note, warnings=warns, phot_errors_used=BIN.phot_errors_available(d) if BIN.USE_PHOT_ERRORS else 0,
                caveat='is_binary / binary_prob are probabilities under the assumed F_bin prior, not detections.',
                table=out_tab.reset_index(drop=True).to_dict('records'))
     return _clean_json(out)
+
+
+def _vetted_only(d: pd.DataFrame) -> pd.DataFrame:
+    """Velocity fits use only stars with a Gaia quality solution: stars marked Quality_flag == 'unvetted' (RUWE missing / Nper == 0, kept by the DR4 preset) are left out."""
+    return d[d['Quality_flag'] != 'unvetted'] if 'Quality_flag' in d.columns else d
 
 
 @app.post(API_PREFIX + '/compute-velocities')
 def compute_velocities(req: VelocitiesReq):
     """Tangential velocities, v_out / v_az, ML velocity dispersion (kinematics.compute_velocities)."""
     p = req.model_dump(exclude_unset=True)
-    d = analysis_rows(p['filename'])
+    d = _vetted_only(analysis_rows(p['filename']))
     mass = p.get('mass') or ((STATE['binaries'] or {}).get('mass') or {}).get('M_T')
     try:
         r = KIN.compute_velocities(d, eta=float(p.get('eta', KIN.ETA_VIRIAL)), plx_mode=p.get('plx_mode') or KIN.VEL_PLX_MODE,
                                    epsi_max=p.get('epsi_max', KIN.EPSI_MAX), perspective=p.get('perspective', True) is not False,
-                                   mass_msun=float(mass) if mass else None, n_boot=int(p.get('n_boot', KIN.N_BOOT_KIN)))
+                                   mass_msun=float(mass) if mass else None, n_boot=int(p.get('n_boot', KIN.N_BOOT_KIN)),
+                                   pm_floor=None if p.get('pm_floor') is None else float(p['pm_floor']),           # None = the sourced default for the file's epoch
+                                   pm_err_inflation=float(p.get('pm_err_inflation', KIN.PM_ERR_INFLATION)),
+                                   pm_err_inflation_ruwe=bool(p.get('pm_err_inflation_ruwe', False)),
+                                   epoch=STATE.get('epoch'))
     except ValueError as e:
         raise HTTPException(400, str(e))
     STATE['velocities'] = r
@@ -742,7 +781,7 @@ def compute_dynamics(req: DynamicsReq):
     vel = STATE['velocities']
     if vel is None and p.get('sigma_1d') is None:
         try:
-            vel = KIN.compute_velocities(d, n_boot=100)
+            vel = KIN.compute_velocities(_vetted_only(d), n_boot=100)
         except ValueError as e:
             out['notes'].append(f'velocity dispersion unavailable: {e}')
     sig = p.get('sigma_1d') or (vel or {}).get('sigma_1d_kms')
@@ -788,12 +827,14 @@ def fit_isochrone_likelihood(req: IsoFitReq):
         else:
             raise HTTPException(400, "dust_source must be 'sfd', 'bayestar' or 'free'")
         iso_ms = iso0[iso0['label'] <= EXT.ISO_MAX_LABEL] if 'label' in iso0 else iso0
-        r = EXT.fit_isochrone_likelihood(d, iso_ms, ext['DM'], av_prior, src, fit_binaries=p.get('fit_binaries', True) is not False)
+        r = EXT.fit_isochrone_likelihood(d, iso_ms, ext['DM'], av_prior, src, fit_binaries=p.get('fit_binaries', True) is not False,
+                                         dm_prior_sigma=float(p.get('dm_prior_sigma') or EXT.DM_PRIOR_SIGMA))
     except RuntimeError as e:
         raise HTTPException(400, str(e))
     except ValueError as e:
         raise HTTPException(400, str(e))
     pb, po = r.pop('p_binary_seq'), r.pop('p_outlier')
+    r['dust_warning'] = EXT.dust_warning(d, src) if src == 'sfd' else None
     r.update(n_binary_seq=int((pb > 0.5).sum()), n_outlier=int((po > 0.5).sum()), legacy_note='fit_quality (nearest-point distance) is unchanged in /compute-cmd')
     STATE['isofit'] = r
     return _clean_json(r)

@@ -35,7 +35,9 @@ IMF_LOGAGE_SPLIT = 7.5         # log(age/yr) above which stellar evolution + dyn
 MF_KIND = MF_LABEL_INITIAL     # default label used in plot titles (kept for the plot_imf API)
 N_CURVE_POINTS = 800
 METHOD = 'mle'                 # 'mle' (truncated power law, default) | 'binned' (weighted line fit in log-log)
-ALPHA_BOUNDS = (0.5, 4.5)      # search interval for the MLE slope alpha (dN/dM ~ M^-alpha); Gamma = 1 - alpha
+ALPHA_BOUNDS = (-10.0, 15.0)   # search interval for the MLE slope alpha (dN/dM ~ M^-alpha); Gamma = 1 - alpha. Wide on purpose: the truncated-power-law NLL is convex with an interior minimum for any sample that is not all one mass, so the bound should never bind (v1.0.0 used (0.5, 4.5) and pegged flat samples, e.g. Haffner 14)
+ERR_DEGENERATE = 1e-6          # a bootstrap sigma(Gamma) below this means the resamples all landed on the same value (a boundary artefact), not a measurement
+LOWER_EDGE_P_WARN = 0.01       # flag the fit when P(no star between m_min and the lowest fitted mass | fitted slope) is below this (diagnostic only, never changes the fit)
 N_BOOT = 1000                  # bootstrap resamples for sigma(Gamma)
 BOOT_SEED = 42
 MIN_MASSES_MLE = 10            # smallest sample above the completeness limit for which the MLE is attempted
@@ -148,13 +150,45 @@ def _mle_alpha(n: int, sum_ln_m: float, lo: float, hi: float, bounds=ALPHA_BOUND
     return float(r.x)
 
 
+def _alpha_sigma_fisher(n: int, lo: float, hi: float, alpha: float) -> float:
+    """Asymptotic sigma(alpha) = 1 / sqrt(n I1), I1 = d2 ln I(alpha) / d alpha2 = Var_model[ln m] (Fisher information of one star). Deterministic cross-check
+    of the bootstrap; also valid when the bootstrap collapses. Central second difference of _log_norm."""
+    h = 1e-3
+    f = lambda a: float(_log_norm(a, lo, hi))
+    i1 = (f(alpha + h) - 2.0 * f(alpha) + f(alpha - h)) / h ** 2
+    return float(1.0 / np.sqrt(n * i1)) if i1 > 0 else float('nan')
+
+
+def _lower_edge_p(n: int, lo: float, m_obs: float, hi: float, alpha: float) -> float:
+    """P(no star falls in [lo, m_obs)) if n stars follow the fitted truncated power law on [lo, hi] = (1 - F)^n, F = model fraction in that gap.
+    TERMINOLOGY: a lower truncation `lo` far below the data leaves an empty stretch of mass range; the MLE then bends alpha to make that stretch
+    improbable, so Gamma stops describing the stars. A tiny value here = the limit is not where the data start (diagnostic, not a fit parameter)."""
+    if m_obs <= lo * (1 + 1e-9):
+        return 1.0
+    f = float(np.exp(_log_norm(alpha, lo, m_obs) - _log_norm(alpha, lo, hi)))
+    return float(np.exp(n * np.log1p(-min(f, 1 - 1e-12))))
+
+
+def lower_edge_warning(mle: dict | None, source: str | None) -> str | None:
+    """Human-readable warning when the MLE lower limit sits far below the lowest fitted mass, or when it is not a measured limit; else None."""
+    if not mle:
+        return None
+    if mle.get('lower_edge_loose'):
+        return (f"IMF lower limit {mle['m_min']:.2f} Msun ({source or 'unknown'}) lies far below the lowest mass in the fit sample ({mle['m_obs_min']:.2f} Msun): "
+                f"P(no star in that gap | fitted slope) = {mle['lower_edge_p']:.1e}. Gamma then reflects the empty gap, not a mass-function slope.")
+    if source and source != 'measured':
+        return f"IMF lower limit {mle['m_min']:.2f} Msun is the '{source}' value, not a measured completeness limit."
+    return None
+
+
 def mle_slope(masses, m_min: float, m_max: float | None = None, bounds=ALPHA_BOUNDS, n_boot: int = N_BOOT,
               seed: int = BOOT_SEED) -> dict:
     """Maximum-likelihood slope of the mass function above the completeness limit.
     TERMINOLOGY: alpha = index of dN/dM ~ M^-alpha (Salpeter 2.35); Gamma = 1 - alpha = slope of log dN/dlogM (Salpeter -1.35);
     [m_min, m_max] = truncation interval (m_min = completeness limit, m_max = most massive star unless given); sigma = bootstrap std.
     WORKFLOW: 1) keep masses in [m_min, m_max]; 2) minimise the truncated-power-law NLL over alpha in `bounds`; 3) Gamma = 1 - alpha;
-    4) resample the masses with replacement n_boot times (seeded), refit, sigma = std(Gamma); 5) intercept so that the fitted
+    4) resample the masses with replacement n_boot times (seeded), refit, sigma = std(Gamma); also gamma_err_fisher (asymptotic, deterministic) and
+    err_degenerate (bootstrap sigma < ERR_DEGENERATE = collapsed onto a bound, so do not quote it); 5) intercept so that the fitted
     dN/dlogM = ln10 * A * M^Gamma integrates to the observed count (used to draw the line)."""
     m = np.asarray(masses, float)
     m = m[np.isfinite(m) & (m > 0)]
@@ -170,8 +204,13 @@ def mle_slope(masses, m_min: float, m_max: float | None = None, bounds=ALPHA_BOU
     boot = np.array([_mle_alpha(n, float(ln_m[i].sum()), m_min, hi, bounds) for i in idx])
     gam_b = 1.0 - boot
     a_norm = n / np.exp(_log_norm(alpha, m_min, hi))                      # A: integral of A m^-alpha over [lo, hi] = n
-    return dict(method='mle', alpha=alpha, gamma=1.0 - alpha, gamma_err=float(np.std(gam_b, ddof=1)),
+    g_err = float(np.std(gam_b, ddof=1))
+    m_obs = float(m.min())
+    lo_p = _lower_edge_p(n, m_min, m_obs, hi, alpha)
+    return dict(method='mle', alpha=alpha, gamma=1.0 - alpha, gamma_err=g_err, gamma_err_fisher=_alpha_sigma_fisher(n, m_min, hi, alpha),
+                err_degenerate=bool(g_err < ERR_DEGENERATE),
                 intercept=float(np.log10(np.log(10.0) * a_norm)), m_min=float(m_min), m_max=hi, n=int(n), n_boot=int(n_boot),
+                m_obs_min=m_obs, lower_edge_p=lo_p, lower_edge_loose=bool(lo_p < LOWER_EDGE_P_WARN),
                 at_bound=bool(min(abs(alpha - bounds[0]), abs(alpha - bounds[1])) < 1e-4))
 
 

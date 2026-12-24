@@ -105,12 +105,16 @@ BAYESTAR_TO_EBV = 0.884        # Bayestar19 units -> SFD-equivalent E(B-V) (Gree
 AV_PRIOR_SIGMA = 0.10          # mag: Gaussian prior width on A_V around the dust-map value (ignored for 'free')
 DM_PRIOR_SIGMA = 0.05          # mag: prior width on DM around the parallax distance (zero-point + depth systematics, ~2 % in d)
 AV_BOUNDS = (0.0, 5.0)
+AV_PEG_TOL = 0.01              # mag: a fitted A_V within this distance of AV_BOUNDS is 'pegged' (Nelder-Mead stops inside the penalty wall, e.g. 4.997)
 BIN_SEQ_SHIFT = 0.75           # mag: an equal-mass binary is 2.5 log10(2) = 0.753 mag brighter than a single of the same colour
 SIG_INT = 0.03                 # mag: intrinsic CMD scatter (isochrone systematics + differential reddening) added in quadrature
 PHOT_ERR_FLOOR = 0.005         # mag: minimum per-band photometric error (Gaia BP/RP are not better than this)
 ISO_DENSE_STEP_MAG = 0.01      # the isochrone polyline is resampled to at most this spacing before the likelihood is evaluated
 ISO_DENSE_MAX = 6000
 LIK_F_BIN_START, LIK_F_OUT_START = 0.3, 0.03
+F_BIN_PEG_HI, F_BIN_PEG_LO = 0.99, 0.01   # f_bin beyond these is 'pegged at its bound': the fit has no information on it (HI = unphysical: ~all stars equal-mass binaries)
+DUST_WARN_B_DEG = 5.0          # |b| below this: the 2-D SFD column is the TOTAL Galactic column and can exceed the cluster's reddening several-fold
+NGP_RA_DEG, NGP_DEC_DEG = 192.85948, 27.12825   # J2000 north Galactic pole (ICRS), for b without astropy
 LIK_OUTLIER_PAD = 0.5          # mag padding of the CMD box that defines the uniform outlier density
 OUT_DIR = './starnest_output'
 # =================================================================
@@ -487,17 +491,22 @@ def get_parsec(logage: float, mh: float, av: float = 0.0, cache_only: bool = Fal
 def fetch_age_grid_raw(lo: float, hi: float, dlogage: float, mh: float, av: float = 0.0) -> bytes:
     """ONE CMD request: every isochrone logAge lo..hi (step dlogage) at a single [M/H]. Raw table bytes (used by starnest.build_grid)."""
     p = build_cmd_params(lo, mh, av)
-    p.update(isoc_lageupp=f'{hi:.4f}', isoc_dlage=f'{dlogage:.4f}')
+    p.update(isoc_lageupp=f'{hi + 0.1 * dlogage:.4f}', isoc_dlage=f'{dlogage:.4f}')   # +0.1 step: the server steps in floating point and can drop the last age (10.1) if asked for exactly 10.1
     n = int(round((hi - lo) / dlogage)) + 1
     if n > 400:
         raise ValueError(f'Age grid of {n} isochrones is too large for the shared CMD server')
 
     def go():
         with _CMD_LOCK:
-            r, _ = _http('POST', CMD_URL, params=p, timeout=CMD_TIMEOUT_S, allow_redirects=True)
-            m = _TMP_RE.findall(r.text)
-            if r.status_code != 200 or not m:
-                raise CMDRequestError('CMD grid request failed: ' + _page_text(r.text)[:300])
+            for variant in CMD_SEND_VARIANTS:             # same send order as fetch_parsec_raw: the CGI reads the form from the POST body ('body') first
+                kw = dict(data=p) if variant == 'body' else dict(params=p)
+                r, _ = _http('POST', CMD_URL, timeout=CMD_TIMEOUT_S, allow_redirects=True, **kw)
+                m = _TMP_RE.findall(r.text)
+                if r.status_code == 200 and m:
+                    break
+            else:
+                raise CMDRequestError('CMD grid request failed (a form page came back, no output link; sent as ' + ' and '.join(CMD_SEND_VARIANTS)
+                                      + f'): HTTP {r.status_code}: ' + _reply_summary(r.text))
             r2, _ = _http('GET', '/'.join(CMD_URL.split('/')[:3]) + f'/tmp/{m[0]}.dat', timeout=CMD_TIMEOUT_S)
             return gzip.decompress(r2.content) if r2.content[:2] == b'\x1f\x8b' else r2.content
     return _retry(go, ISO_RETRIES, ISO_WAIT_S, 'PARSEC grid download')
@@ -655,6 +664,27 @@ def get_dust_ebv(source: str, df: pd.DataFrame, d_pc: float | None = None, **kw)
     raise ValueError(f"Unknown dust source {source!r}; use 'sfd', 'bayestar' or 'free'.")
 
 
+def galactic_b_deg(ra_deg, dec_deg) -> np.ndarray:
+    """Galactic latitude b (deg) from ICRS RA/Dec (deg): sin b = sin(dec) sin(dec_NGP) + cos(dec) cos(dec_NGP) cos(ra - ra_NGP). TERMINOLOGY: NGP = north Galactic pole."""
+    ra, de = np.radians(np.asarray(ra_deg, float)), np.radians(np.asarray(dec_deg, float))
+    a0, d0 = np.radians(NGP_RA_DEG), np.radians(NGP_DEC_DEG)
+    return np.degrees(np.arcsin(np.clip(np.sin(de) * np.sin(d0) + np.cos(de) * np.cos(d0) * np.cos(ra - a0), -1, 1)))
+
+
+def dust_warning(df: pd.DataFrame, source: str | None) -> str | None:
+    """Warning text when the SFD dust column is used at |b| < DUST_WARN_B_DEG, else None. Additive (never changes a number).
+    WORKFLOW: 1) only for SFD-derived E(B-V) (mode/source not 'fixed'/'free'/'bayestar'); 2) b from the median member position; 3) |b| < DUST_WARN_B_DEG -> text."""
+    src = (source or '').lower()
+    if src.startswith(('fixed', 'free', 'bayestar')) or COL['ra'] not in df or COL['dec'] not in df:
+        return None
+    b = float(galactic_b_deg(np.nanmedian(df[COL['ra']]), np.nanmedian(df[COL['dec']])))
+    if not np.isfinite(b) or abs(b) >= DUST_WARN_B_DEG:
+        return None
+    return (f'DUST WARNING: |b| = {abs(b):.1f} deg (< {DUST_WARN_B_DEG:g}). The SFD value is the total Galactic column and can be several times larger than '
+            'the cluster reddening (NGC 2910, b = -1.2: SFD A_V 5.0 vs CMD-fitted 0.75). Absolute masses, A_G and the isochrone distance are unreliable; '
+            "use dust_source='free' or a typed E(B-V), and read IMF slopes as relative (DR3 vs DR4), not absolute.")
+
+
 def _iso_curve(iso0: pd.DataFrame, max_label: int = ISO_MAX_LABEL):
     """Intrinsic isochrone as a dense polyline with a number-density weight per point.
     TERMINOLOGY: c0 = (BP-RP)_0, M = M_G; weight_k = Chabrier dN/dlogM at the point x |d log M| to the next point = how many stars of a
@@ -736,9 +766,9 @@ def _hessian_sigma(fun, x0, steps):
 
 
 def fit_isochrone_likelihood(stars: pd.DataFrame, iso0: pd.DataFrame, dm_prior: float, av_prior: float | None = None,
-                             dust_source: str = DUST_SOURCE, fit_binaries: bool = True) -> dict:
+                             dust_source: str = DUST_SOURCE, fit_binaries: bool = True, dm_prior_sigma: float = DM_PRIOR_SIGMA) -> dict:
     """Fit (A_V, DM, f_bin, f_out) of ONE isochrone to the observed CMD by maximum likelihood (MAP when a dust prior is given).
-    TERMINOLOGY: iso0 = intrinsic (A_V = 0) isochrone; dm_prior = DM from the parallax distance (Gaussian prior, width DM_PRIOR_SIGMA);
+    TERMINOLOGY: iso0 = intrinsic (A_V = 0) isochrone; dm_prior = DM from the parallax distance (Gaussian prior, width dm_prior_sigma, default DM_PRIOR_SIGMA; make it wide, e.g. 1.0 mag, to let the CMD decide the distance independently of parallax);
     av_prior = A_V from a dust map (Gaussian prior, width AV_PRIOR_SIGMA) or None; dust_source 'free' ignores av_prior (flat prior).
     Using the A_V=0 isochrone and reddening it analytically here applies the extinction ONCE and lets A_V vary without refetching PARSEC.
     WORKFLOW: 1) dense weighted polyline from iso0; 2) negative log posterior = -logL + prior terms; 3) Nelder-Mead from
@@ -758,7 +788,7 @@ def fit_isochrone_likelihood(stars: pd.DataFrame, iso0: pd.DataFrame, dm_prior: 
         if not (AV_BOUNDS[0] <= av <= AV_BOUNDS[1]) or fo > 0.5:
             return 1e12
         ll = isochrone_loglike(stars, curve, av, dm, fb, fo)['loglike']
-        pri = 0.5 * ((dm - dm_prior) / DM_PRIOR_SIGMA) ** 2
+        pri = 0.5 * ((dm - dm_prior) / dm_prior_sigma) ** 2
         if not free_av:
             pri += 0.5 * ((av - av_prior) / AV_PRIOR_SIGMA) ** 2
         return -ll + pri
@@ -777,10 +807,13 @@ def fit_isochrone_likelihood(stars: pd.DataFrame, iso0: pd.DataFrame, dm_prior: 
     # which would make the full Hessian singular
     err = np.r_[_hessian_sigma(lambda t2: nlp(np.r_[t2, best.x[2:]]), best.x[:2], np.array([0.02, 0.01])), np.nan, np.nan]
     n = full['n']
+    peg = None if not fit_binaries else ('upper' if fb >= F_BIN_PEG_HI else 'lower' if fb <= F_BIN_PEG_LO else None)
+    av_peg = 'lower' if av <= AV_BOUNDS[0] + AV_PEG_TOL else 'upper' if av >= AV_BOUNDS[1] - AV_PEG_TOL else None
     return dict(A_V=float(av), A_V_err=float(err[0]), E_BV=float(av / AV_PER_EBV), DM=float(dm), DM_err=float(err[1]),
                 d_pc=float(10 ** ((dm + 5) / 5)), f_bin=float(fb), f_out=float(fo), loglike=full['loglike'], n_par=k,
                 bic=float(-2 * full['loglike'] + k * np.log(n)), n=n, converged=bool(best.success), dust_source=dust_source,
-                av_prior=av_prior, dm_prior=dm_prior, p_binary_seq=full['p_binary_seq'], p_outlier=full['p_outlier'])
+                av_prior=av_prior, dm_prior=dm_prior, p_binary_seq=full['p_binary_seq'], p_outlier=full['p_outlier'],
+                f_bin_pegged=peg, fit_valid=peg != 'upper', av_pegged=av_peg)   # additive (av_pegged: A_V sits on its bound, so the BOUND not the CMD set A_V and d_iso; never alters the fit): 'upper' = f_bin at ~1 -> A_V / age / distance of this fit are not constrained
 
 
 def fit_isochrone_ages(stars: pd.DataFrame, isos: dict, dm_prior: float, av_prior: float | None = None,

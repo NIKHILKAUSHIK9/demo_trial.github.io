@@ -36,6 +36,10 @@ M_SYNTH_RANGE = None            # (lo, hi) Msun for primaries; None -> the isoch
 BINARY_VOTE_FRAC = 0.5          # is_binary if more than this fraction of matches carried a companion
 MATCH_MAX_DIST = 0.5            # mag; a star whose best match is farther than this (median over N_MC) gets NaN masses
 BAND_COLUMNS = ('Gmag', 'BPmag', 'RPmag')                 # observed photometry
+USE_PHOT_ERRORS = True          # when the star table has e_Gmag / e_BPmag / e_RPmag (DR4 archive files), match with error-weighted distances
+PHOT_ERR_COLUMNS = ('e_Gmag', 'e_BPmag', 'e_RPmag')       # per-band magnitude errors, same order as BAND_COLUMNS
+PHOT_ERR_FLOOR = 0.01           # mag; added in quadrature to every per-band error (calibration + intrinsic scatter), so tiny S/N errors cannot make the match brittle
+MATCH_CHUNK = 100               # stars per block in the error-weighted search (memory: chunk x N_SYNTH x 3 floats)
 ISO_COLUMNS = ('Gmag', 'G_BPmag', 'G_RPmag')              # PARSEC absolute magnitudes (CMD 3.8, Gaia EDR3 Vega)
 M_UNSEEN_FLOOR = 0.09           # Msun: hydrogen-burning limit; the fitted MF is integrated down to here
 WD_PROGENITOR_MAX = 8.2         # Msun: above this the remnant is not a WD (Cummings et al. 2018 range)
@@ -88,23 +92,55 @@ def build_synthetic(iso: pd.DataFrame, dm: float, a_g: float, a_bp: float, a_rp:
     return pd.DataFrame(out)
 
 
+def phot_errors_available(obs: pd.DataFrame) -> int:
+    """Number of stars with a finite error in all three bands (0 when the table has no e_* columns, e.g. VizieR DR3)."""
+    if any(c not in obs for c in PHOT_ERR_COLUMNS):
+        return 0
+    return int(np.isfinite(obs[list(PHOT_ERR_COLUMNS)].to_numpy(float)).all(axis=1).sum())
+
+
+def _weighted_nearest(X: np.ndarray, sig: np.ndarray, Y: np.ndarray):
+    """Nearest synthetic system per star under a per-star, per-band weighted distance sum_b ((x_b - y_b)/s_b)^2.
+    Returns (index, plain Euclidean distance in mag to that system). Blocks of MATCH_CHUNK stars keep memory bounded."""
+    j = np.empty(len(X), int)
+    for a in range(0, len(X), MATCH_CHUNK):
+        z = (X[a:a + MATCH_CHUNK, None, :] - Y[None, :, :]) / sig[a:a + MATCH_CHUNK, None, :]
+        j[a:a + MATCH_CHUNK] = np.argmin((z * z).sum(axis=2), axis=1)
+    return j, np.sqrt(((X - Y[j]) ** 2).sum(axis=1))
+
+
 def assign_masses(obs: pd.DataFrame, iso: pd.DataFrame, dm: float, a_g: float, a_bp: float, a_rp: float, n_synth: int = N_SYNTH,
-                  f_bin: float = F_BIN, n_mc: int = N_MC, seed: int = BIN_SEED) -> pd.DataFrame:
+                  f_bin: float = F_BIN, n_mc: int = N_MC, seed: int = BIN_SEED, use_phot_errors: bool | None = None) -> pd.DataFrame:
     """Per-star primary mass, companion mass, binary flag and mass ratio.
     TERMINOLOGY: see module header. Output columns: MC_Mass, MC_Mass_err, MC_CompMass, MC_CompMass_err, is_binary, q, binary_prob
     (fraction of the n_mc matches that were binaries), match_dist (median matching distance, mag).
     WORKFLOW: 1) for each of n_mc realisations build a synthetic cluster and a KD-tree on (G, BP, RP); 2) query every observed star;
-    3) store M1, M2, q, distance; 4) median / std over realisations; 5) is_binary by majority vote; 6) NaN where match_dist > MATCH_MAX_DIST."""
+    3) store M1, M2, q, distance; 4) median / std over realisations; 5) is_binary by majority vote; 6) NaN where match_dist > MATCH_MAX_DIST.
+    ERRORS: with use_phot_errors (default USE_PHOT_ERRORS) and the columns e_Gmag / e_BPmag / e_RPmag, stars with finite errors are matched by the distance
+    sum_b ((obs_b - syn_b) / sqrt(e_b^2 + PHOT_ERR_FLOOR^2))^2 instead of the plain Euclidean one, so a noisy band counts less. This is error-aware MATCHING,
+    not noise added to the synthetic cluster. Without those columns (DR3) the original KD-tree path runs unchanged."""
     miss = [c for c in BAND_COLUMNS if c not in obs]
     if miss:
         raise ValueError(f'Members file missing photometry columns: {miss}')
     X = obs[list(BAND_COLUMNS)].to_numpy(float)
     ok = np.isfinite(X).all(axis=1)
+    sig = None
+    if (USE_PHOT_ERRORS if use_phot_errors is None else use_phot_errors) and phot_errors_available(obs):
+        E = obs[list(PHOT_ERR_COLUMNS)].to_numpy(float)
+        has_err = np.isfinite(E).all(axis=1)
+        sig = np.sqrt(np.where(np.isfinite(E), E, 0.0) ** 2 + PHOT_ERR_FLOOR ** 2)
     rng = np.random.default_rng(seed)
     m1s, m2s, qs, ds = (np.full((n_mc, len(obs)), np.nan) for _ in range(4))
     for k in range(n_mc):
         syn = build_synthetic(iso, dm, a_g, a_bp, a_rp, n_synth, f_bin, rng)
-        d, j = cKDTree(syn[list(BAND_COLUMNS)].to_numpy(float)).query(X[ok])
+        Y = syn[list(BAND_COLUMNS)].to_numpy(float)
+        d, j = cKDTree(Y).query(X[ok])
+        if sig is not None:                                          # error-aware stars: replace the plain match by the weighted one
+            w = ok & has_err
+            if w.any():
+                jw, dw = _weighted_nearest(X[w], sig[w], Y)
+                pos = np.flatnonzero(w[ok])
+                j[pos], d[pos] = jw, dw
         m1s[k, ok], m2s[k, ok], qs[k, ok], ds[k, ok] = syn['m1'].to_numpy()[j], syn['m2'].to_numpy()[j], syn['q'].to_numpy()[j], d
     with np.errstate(all='ignore'), warnings.catch_warnings():
         warnings.simplefilter('ignore', RuntimeWarning)          # all-NaN columns (unmatched stars) are expected and handled below

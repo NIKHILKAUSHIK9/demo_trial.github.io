@@ -7,7 +7,7 @@ TESTCLUSTER), not astrophysical results."""
 import importlib.util, json, os, re, shutil
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLACEHOLDER_SCAN = ('README.md', 'index.html', 'CITATION.cff', '.zenodo.json', 'examples/README.md', 'examples/verify.py', 'assets/js/app.js',
-                    'assets/js/panels.js', 'assets/js/footer.js', 'assets/css/styles.css')
+                    'assets/js/panels.js', 'assets/js/release.js', 'assets/js/footer.js', 'assets/css/styles.css')
 # =================================================================
 import numpy as np
 import pandas as pd

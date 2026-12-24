@@ -52,11 +52,14 @@ class RunGmmReq(_Req):
     plx_zp: Optional[float] = Field(None, ge=-1, le=1)
     gmm_opt: Optional[Literal['colab', 'converged']] = None
     cluster_rule: Optional[Literal['smallest_det', 'closest_to_literature']] = None
+    quality_preset: Optional[Literal['release', 'dr3']] = None     # 'dr3' = DR3-equivalent cuts even on a DR4 file (sensitivity run)
     lit_pm: Optional[list[float]] = Field(None, min_length=2, max_length=2)
     lit_plx: Optional[float] = Field(None, gt=0)
     ebv_ui: Optional[float] = None
     complete_frac: Optional[float] = Field(None, gt=0, lt=1)
     complete_prefilter: Optional[bool] = None
+    drop_unreliable: Optional[bool] = None      # DR4: drop stars with unreliable_astrometry == 1 (None = release preset)
+    keep_unvetted: Optional[bool] = None        # DR4: keep stars without a quality solution if the error / parallax-S/N cuts pass (None = release preset)
 
 
 class ComputeCmdReq(_Req):
@@ -115,6 +118,9 @@ class VelocitiesReq(_Req):
     epsi_max: Optional[float] = Field(None, gt=0)
     perspective: Optional[bool] = None
     n_boot: Optional[int] = Field(None, ge=0, le=20000)
+    pm_floor: Optional[float] = Field(None, ge=0, le=1.0)
+    pm_err_inflation: Optional[float] = Field(None, ge=1.0, le=10.0)
+    pm_err_inflation_ruwe: Optional[bool] = None       # also scale each star's PM error by max(1, RUWE) (convention, off by default)
 
 
 class DynamicsReq(_Req):
@@ -131,3 +137,4 @@ class IsoFitReq(_Req):
     filename: str = Field(min_length=1)
     dust_source: Optional[Literal['sfd', 'bayestar', 'free']] = None
     fit_binaries: Optional[bool] = None
+    dm_prior_sigma: Optional[float] = Field(None, gt=0, le=5)      # mag; default 0.05 (parallax-anchored). Use ~1.0 to let the CMD set the distance

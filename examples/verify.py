@@ -42,9 +42,14 @@ PM_NSIGMA = 3.0                 # proper-motion tolerance = max(PM_NSIGMA * pm_e
 PM_TOL_FLOOR_MASYR = 0.15       # used when the literature gives no error (or a smaller one)
 PLX_NSIGMA = 3.0                # parallax tolerance = max(PLX_NSIGMA * plx_err_mas, PLX_TOL_FLOOR_MAS)
 PLX_TOL_FLOOR_MAS = 0.03        # about the Gaia DR3 zero-point scale; the pipeline default PLX_ZP = 0 is not corrected for
+TOL_BY_RELEASE = {              # per-release floors, used when the literature row has a `release` column (DR3 / DR4); equal to the global floors above until you
+    'DR3': dict(PM_TOL_FLOOR_MASYR=PM_TOL_FLOOR_MASYR, PLX_TOL_FLOOR_MAS=PLX_TOL_FLOOR_MAS),    # justify a different DR4 value BEFORE looking at the result
+    'DR4': dict(PM_TOL_FLOOR_MASYR=PM_TOL_FLOOR_MASYR, PLX_TOL_FLOOR_MAS=PLX_TOL_FLOOR_MAS),
+}
+RELEASE_SEP = '__'                                # a literature row with release DR4 is matched to the run named '<cluster>__DR4' (phase6_kit naming)
 MEMBERS_FILENAME = 'members.csv'                  # per-cluster member list written by the CLI (starnest/cli.py DOWNLOADS)
 SLUG_PATTERN = r'[^A-Za-z0-9_.-]+'                # same rule the CLI uses for the per-cluster folder name
-LIT_REQUIRED = ('cluster', 'source')     # optional value columns: d_pc, plx_mas, plx_err_mas, pmra_masyr, pmde_masyr, pm_err_masyr, ebv, n_members
+LIT_REQUIRED = ('cluster', 'source')     # optional value columns: release (DR3 / DR4: match run '<cluster>__<release>' and use that release's floors), d_pc, plx_mas, plx_err_mas, pmra_masyr, pmde_masyr, pm_err_masyr, ebv, n_members
 # =================================================================
 
 CHECK_COLUMNS = ['cluster', 'quantity', 'pipeline', 'literature', 'tolerance', 'status', 'source']
@@ -85,7 +90,8 @@ def load_tables(summary_path: str, lit_path: str):
         raise SystemExit('verify: every literature row needs a non-empty `source` (paper or catalogue). An unsourced reference verifies nothing.')
     if 'cluster' not in summary.columns:
         raise SystemExit(f'verify: {summary_path} has no `cluster` column (is it a starnest summary.csv?)')
-    if lit['cluster'].map(_key).duplicated().any():
+    rel_col = lit['release'].fillna('').astype(str) if 'release' in lit.columns else ''
+    if (lit['cluster'].astype(str) + rel_col).map(_key).duplicated().any():
         raise SystemExit('verify: duplicate cluster names in the literature table')
     return summary, lit
 
@@ -108,14 +114,18 @@ def run_checks(summary: pd.DataFrame, lit: pd.DataFrame, run_dir: str) -> pd.Dat
     by_key = {_key(r['cluster']): r for _, r in summary.iterrows()}
     rows = []
     for _, L in lit.iterrows():
-        S = by_key.get(_key(L['cluster']))
+        rel = str(L.get('release') or '').strip().upper() if 'release' in lit.columns and pd.notna(L.get('release')) else ''
+        if rel and rel not in TOL_BY_RELEASE:
+            raise SystemExit(f"verify: release must be one of {sorted(TOL_BY_RELEASE)} (got {L.get('release')!r} for {L['cluster']})")
+        S = by_key.get(_key(f"{L['cluster']}{RELEASE_SEP}{rel}" if rel else L['cluster']))
+        floors = TOL_BY_RELEASE.get(rel, dict(PM_TOL_FLOOR_MASYR=PM_TOL_FLOOR_MASYR, PLX_TOL_FLOOR_MAS=PLX_TOL_FLOOR_MAS))
         src = str(L['source'])
         ok_run = S is not None and str(S.get('status', 'ok')) == 'ok'
         med = member_medians(run_dir, S['cluster']) if S is not None else {}
         d_lit, n_lit, ebv_lit = _num(L.get('d_pc')), _num(L.get('n_members')), _num(L.get('ebv'))
-        pm_tol = max(PM_NSIGMA * (_num(L.get('pm_err_masyr')) if math.isfinite(_num(L.get('pm_err_masyr'))) else 0.0), PM_TOL_FLOOR_MASYR)
+        pm_tol = max(PM_NSIGMA * (_num(L.get('pm_err_masyr')) if math.isfinite(_num(L.get('pm_err_masyr'))) else 0.0), floors['PM_TOL_FLOOR_MASYR'])
         plx_err = _num(L.get('plx_err_mas'))
-        plx_tol = max(PLX_NSIGMA * (plx_err if math.isfinite(plx_err) else 0.0), PLX_TOL_FLOOR_MAS)
+        plx_tol = max(PLX_NSIGMA * (plx_err if math.isfinite(plx_err) else 0.0), floors['PLX_TOL_FLOOR_MAS'])
         spec = [                                                    # (quantity, pipeline value, literature value, tolerance)
             ('N',     _num(S.get('N')) if S is not None else float('nan'),         n_lit,                    N_TOL_FRAC * n_lit if math.isfinite(n_lit) else float('nan')),
             ('d_pc',  _num(S.get('d')) if S is not None else float('nan'),         d_lit,                    D_TOL_FRAC * d_lit if math.isfinite(d_lit) else float('nan')),
@@ -128,7 +138,7 @@ def run_checks(summary: pd.DataFrame, lit: pd.DataFrame, run_dir: str) -> pd.Dat
             status = _judge(pipe, lv, tol)
             if status == 'PASS' and not ok_run:
                 status = 'FAIL'                                      # a partial / failed run must not pass on numbers it may not have produced
-            rows.append(dict(cluster=L['cluster'], quantity=q, pipeline=pipe, literature=lv, tolerance=tol, status=status, source=src))
+            rows.append(dict(cluster=f"{L['cluster']}[{rel}]" if rel else L['cluster'], quantity=q, pipeline=pipe, literature=lv, tolerance=tol, status=status, source=src))
     return pd.DataFrame(rows, columns=CHECK_COLUMNS)
 
 

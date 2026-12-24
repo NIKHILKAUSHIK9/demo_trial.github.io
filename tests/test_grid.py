@@ -3,7 +3,8 @@ TERMINOLOGY: node = exact grid isochrone; off-grid = (logAge, [M/H]) between nod
 WORKFLOW: build a small mock grid once -> exact nodes must round-trip -> off-grid points must match truth -> A_V shift must use the MEASURED
 coefficients -> get_parsec must use the grid, fall back to CMD when the grid is absent / out of range, and refuse a MOCK grid by default."""
 # ===================== GLOBAL CONFIGURATION =====================
-import os, sys
+import os, sys, tempfile
+from pathlib import Path
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 AGE_BOX, MH_BOX = (7.0, 8.6), (-0.2, 0.2)       # small grid keeps the test fast
 TOL_CMD_MAG, TOL_MASS_REL = 0.01, 0.01
@@ -156,3 +157,66 @@ def test_compute_cmd_route_uses_grid(allow_mock, monkeypatch):
     assert wf['state'] == 'done' and wf['source'] == 'local_grid' and wf['interpolated'] is True
     assert wf['check']['ok'] is True and wf['check']['independent'] is False
     assert len(r.json()['isochrone']['mag']) > 50
+
+
+def test_age_grid_request_is_sent_in_the_post_body(monkeypatch):
+    """CMD's CGI ignores form fields that arrive only in the URL of a POST; the grid request must try the body first (as fetch_parsec_raw does)."""
+    sent = []
+
+    class Rep:
+        def __init__(self, text, content=b''):
+            self.status_code, self.text, self.content = 200, text, content
+
+    def fake_http(method, url, **kw):
+        sent.append((method, 'body' if 'data' in kw else 'query' if 'params' in kw else 'none'))
+        if method == 'POST':
+            return (Rep('<html>output123456 link</html>') if 'data' in kw else Rep('<html>CMD 3.8 input form</html>')), True
+        return Rep('', b'# table\n'), True
+
+    monkeypatch.setattr(EXT, '_http', fake_http)
+    assert EXT.fetch_age_grid_raw(7.0, 7.2, 0.05, 0.0) == b'# table\n'
+    assert sent[0] == ('POST', 'body') and sent[-1][0] == 'GET'
+    sent.clear()
+    monkeypatch.setattr(EXT, '_http', lambda m, u, **kw: ((Rep('<html>output77 x</html>') if 'params' in kw else Rep('<html>form</html>')) if m == 'POST' else Rep('', b'ok'), True))
+    assert EXT.fetch_age_grid_raw(7.0, 7.2, 0.05, 0.0) == b'ok'              # falls back to the query-string variant
+
+
+def test_age_grid_error_names_the_reply_not_the_banner(monkeypatch):
+    class Rep:
+        status_code, content = 200, b''
+        text = '<html>Latest news Prof. Marigo passed away. Error: too many isochrones. footer</html>'
+    monkeypatch.setattr(EXT, '_http', lambda *a, **k: (Rep(), True))
+    with pytest.raises(EXT.CMDRequestError, match='too many isochrones'):
+        EXT.fetch_age_grid_raw(7.0, 7.2, 0.05, 0.0)
+
+
+def test_age_grid_request_asks_slightly_past_the_last_age(monkeypatch):
+    seen = {}
+
+    class Rep:
+        status_code, text, content = 200, '<a>output1</a>', b'x'
+
+    def fake_http(method, url, **kw):
+        if method == 'POST':
+            seen.update(kw.get('data') or kw.get('params'))
+        return Rep(), True
+
+    monkeypatch.setattr(EXT, '_http', fake_http)
+    EXT.fetch_age_grid_raw(6.6, 10.1, 0.05, 0.0)
+    assert seen['isoc_lageupp'] == '10.1050' and seen['isoc_dlage'] == '0.0500'
+
+
+def test_missing_end_age_is_topped_up_singly():
+    class Lossy(BG.MockFetcher):
+        singles = []
+
+        def age_grid(self, lo, hi, dl, mh):
+            return super().age_grid(lo, hi - dl, dl, mh)           # the server "forgets" the last age
+
+        def single(self, logage, mh, av):
+            Lossy.singles.append(logage)
+            return super().single(logage, mh, av)
+
+    ages = np.round(np.arange(7.0, 7.3, 0.05), 4)
+    df = BG.download_nodes(Lossy(), ages, [0.0], str(Path(tempfile.mkdtemp())), False)
+    assert Lossy.singles == [float(ages[-1])] and set(df['logAge_node'].round(4)) == set(ages)

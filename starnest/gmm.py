@@ -30,7 +30,21 @@ COL = dict(                                   # VizieR Gaia DR3 column names (do
     gmag='Gmag', bp='BPmag', rp='RPmag', color='BP-RP',
     ruwe='RUWE', gofal='gofAL', nper='Nper',
 )
-QUALITY = dict(RUWE_MAX=1.6, E_PM_MAX=0.1, PLX_SNR_MIN=5, GOFAL_MAX=3, NPER_MIN=10)   # strict </> as in original
+QUALITY = dict(RUWE_MAX=1.6, E_PM_MAX=0.1, PLX_SNR_MIN=5, GOFAL_MAX=3, NPER_MIN=10)   # strict </> as in original (= the DR3 preset)
+# Per-release presets (Phase 2). DR3 is byte-for-byte the original. DR4 changes only what the data physics demands, each with its reason:
+#   RUWE_MAX 1.4 : DR4 papers use RUWE < 1.4 for clean samples (re-normalised RUWE).
+#   NPER_MIN 19  : DR3 required Nper > 10 of a 34-month baseline; DR4's baseline is 66 months (x1.94) -> 10 x 1.94 = 19.4 -> > 19.
+#   E_PM_MAX 0.1 : UNCHANGED on purpose. The same absolute precision bar then admits fainter stars, which is the DR4 gain (reported as G_lim shift).
+#   DROP_UNRELIABLE : drop stars flagged unreliable_astrometry (only when the column exists in the file).
+#   KEEP_UNVETTED : keep stars Gaia gave no quality solution (RUWE missing or Nper == 0) as long as they pass the error and parallax cuts, and mark them
+#                   Quality_flag = 'unvetted'. They count for membership / mass function / mass segregation but are left OUT of the velocity fits
+#                   (api.compute_velocities). Measured on UPK 545: 3 of the 4 bright DR3 members lost in DR4 are such stars.
+QUALITY_BY_RELEASE = dict(
+    DR3=dict(QUALITY, DROP_UNRELIABLE=False, KEEP_UNVETTED=False),
+    DR4=dict(QUALITY, RUWE_MAX=1.4, NPER_MIN=19, DROP_UNRELIABLE=True, KEEP_UNVETTED=True),
+)
+G_BINS_BY_RELEASE = dict(DR3=(6.0, 20.0, 0.5), DR4=(6.0, 21.0, 0.5))   # DR4 exports reach G ~ 21; the completeness curve must too
+BRIGHT_G = 14.0              # 'bright' for the unvetted-star report (stars the IMF high-mass end rests on)
 FEATURES = ['pmRA', 'pmDE', 'Plx']
 DIST_LIT_PC = 341.0          # literature distance (pc)
 HALF_WIDTH_PC = 195.5        # distance window half-width (pc)
@@ -96,16 +110,33 @@ def validate_columns(df: pd.DataFrame, required=REQUIRED_COLUMNS) -> list:
     return [c for c in required if c not in df.columns]
 
 
-def load_raw(file_or_path) -> pd.DataFrame:
-    """Read a VizieR CSV (path or uploaded file-like). latin-1 avoids UnicodeDecodeError; all cols -> numeric."""
-    if hasattr(file_or_path, 'seek'):
-        file_or_path.seek(0)
-    df = pd.read_csv(file_or_path, encoding='latin-1')
-    return df.apply(pd.to_numeric, errors='coerce')
+def load_raw(file_or_path, release: str = 'auto') -> pd.DataFrame:
+    """Read a Gaia CSV (path or uploaded file-like): VizieR DR3, or Gaia Archive DR3/DR4 (columns mapped to the VizieR-DR3 names, see
+    gaia_release). latin-1 avoids UnicodeDecodeError; all cols -> numeric. Only the first table of a multi-table VizieR export is read."""
+    from .gaia_release import load_gaia_csv
+    return load_gaia_csv(file_or_path, release)[0]
+
+
+def quality_for(release: str | None) -> dict:
+    """Quality preset for a release ('DR3' or 'DR4'; anything else -> DR3). Returns a copy so callers can override single keys."""
+    return dict(QUALITY_BY_RELEASE.get(str(release or 'DR3').upper(), QUALITY_BY_RELEASE['DR3']))
+
+
+def unvetted_report(df: pd.DataFrame, g_bright: float = BRIGHT_G) -> dict:
+    """Stars the cuts cannot judge: RUWE missing or Nper == 0 (DR4 gives some bright stars no quality solution).
+    The cuts drop them (NaN < limit is False). This only COUNTS them, so the loss is visible instead of silent; nothing is changed.
+    Returns dict(n_unvetted, n_unvetted_with_astrometry, n_unvetted_bright, n_bright_total)."""
+    c = COL
+    unv = df[c['ruwe']].isna() | (df[c['nper']] == 0)
+    has = df[c['plx']].notna() & df[c['pmra']].notna()
+    bright = df[c['gmag']] < g_bright
+    return dict(n_unvetted=int(unv.sum()), n_unvetted_with_astrometry=int((unv & has).sum()),
+                n_unvetted_bright=int((unv & bright).sum()), n_bright_total=int(bright.sum()))
 
 
 def apply_quality_cuts(df: pd.DataFrame, quality: dict = QUALITY) -> pd.DataFrame:
-    """RUWE<, e_pm<, Plx/e_Plx>, gofAL<, Nper> cuts (NaN rows are dropped, as in the original)."""
+    """RUWE<, e_pm<, Plx/e_Plx>, gofAL<, Nper> cuts (NaN rows are dropped, as in the original). If quality['DROP_UNRELIABLE'] and the file has
+    an unreliable_astrometry column, flagged stars (== 1) are dropped too (DR4)."""
     miss = validate_columns(df)
     if miss:
         raise ValueError(f'Missing required columns: {miss}')
@@ -116,7 +147,20 @@ def apply_quality_cuts(df: pd.DataFrame, quality: dict = QUALITY) -> pd.DataFram
             & (df[c['e_pmde']] < quality.get('E_PMDE_MAX', quality['E_PM_MAX']))
             & (df[c['gofal']] < quality['GOFAL_MAX'])
             & (df[c['nper']] > quality['NPER_MIN']))
-    return df.loc[keep].copy()
+    unv = None
+    if quality.get('KEEP_UNVETTED'):
+        # unvetted = no quality solution (RUWE missing or Nper == 0): only the error and parallax-S/N cuts can still be applied
+        unv = df[c['ruwe']].isna() | (df[c['nper']] == 0)
+        loose = ((df[c['e_pmra']] < quality.get('E_PMRA_MAX', quality['E_PM_MAX']))
+                 & (df[c['plx']] / df[c['e_plx']] > quality['PLX_SNR_MIN'])
+                 & (df[c['e_pmde']] < quality.get('E_PMDE_MAX', quality['E_PM_MAX'])))
+        keep = keep | (unv & loose)
+    if quality.get('DROP_UNRELIABLE') and 'unreliable_astrometry' in df.columns:
+        keep &= ~(df['unreliable_astrometry'] == 1)
+    out = df.loc[keep].copy()
+    if unv is not None:
+        out['Quality_flag'] = np.where(unv.loc[out.index], 'unvetted', 'ok')
+    return out
 
 
 def _standardise(X: pd.DataFrame) -> pd.DataFrame:
@@ -210,7 +254,7 @@ def completeness_curve(raw_window: pd.DataFrame, clean_window: pd.DataFrame, bin
     else:                                                   # contiguous from the bright end, ignoring bins with too few stars
         g_lim = np.nan
         for i in range(len(ctr)):
-            if not has[i]:
+            if not has[i] or (norm == 'plateau' and n_raw[i] < PLATEAU_MIN_RAW):     # bins too sparse to define the plateau cannot judge against it
                 continue
             if not ok[i]:
                 break

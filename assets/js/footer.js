@@ -14,7 +14,7 @@ const BIBTEX_REPO = `@software{starnest_github_2026,
   author       = {Kaushik, Nikhil and Basur, Pryanshu and {Monu} and Prasad, Shruti and Panwar, Neelam and Kundu, Richa},
   title        = {{StarNest: Open-Source Web Pipeline for Open Star Cluster Photometry and Kinematics}},
   year         = {2026},
-  version      = {1.0.0},
+  version      = {2.2.0},
   publisher    = {GitHub},
   url          = {${GITHUB_REPO_URL}}
 }`;

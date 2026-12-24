@@ -59,12 +59,14 @@ def test_full_run_outputs_summary_manifest_figures(env):
               'SYN_1_pm.pdf', 'SYN_1_pm.png', 'SYN_1_cmd.pdf', 'SYN_1_imf.png', 'SYN_1_msr.pdf']:
         assert (cd / f).is_file() and (cd / f).stat().st_size > 500, f
     assert (cd / 'SYN_1_report.pdf').read_bytes()[:4] == b'%PDF'
+    fit = json.load(open(cd / 'result.json'))['scalars']['imf_fit']                         # IMF limit diagnostics survive the nested-dict compaction
+    assert fit['fit_min_source'] == 'measured' and fit['m_min_fit'] > 0 and fit['n_in_fit'] >= 10 and fit['m_obs_min'] >= fit['m_min_fit'] and fit['lower_edge_p'] is not None
     m = pd.read_csv(cd / 'members.csv')
     for col in ['RA_ICRS', 'DE_ICRS', 'Plx', 'pmRA', 'pmDE', 'PMemb']:                      # pipeline column names preserved
         assert col in m.columns
     man = json.load(open(out / 'run_manifest.json'))
     assert man['clusters'][0]['input_sha256'] == hashlib.sha256(open(csv, 'rb').read()).hexdigest()
-    assert man['packages']['numpy'] and man['packages']['starnest'] == '1.0.0' and man['parsec_grid']['source'] == 'MOCK' and len(man['parsec_grid']['sha256']) == 64
+    assert man['packages']['numpy'] and man['packages']['starnest'] == '2.2.0' and man['parsec_grid']['source'] == 'MOCK' and len(man['parsec_grid']['sha256']) == 64
     assert man['clusters'][0]['parameters']['cmd']['age'] == CLUSTER_AGE and 'started_utc' in man
 
 

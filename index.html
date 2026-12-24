@@ -325,6 +325,7 @@
             <input type="file" id="file-raw-data" accept=".csv" class="hidden">
           </div>
           <p id="raw-file-name" class="text-xs text-accent-cyan truncate hidden"></p>
+          <div id="panel-release"></div>   <!-- filled by release.js: release selector, badge, warnings, DR4 cut controls -->
 
           <div class="space-y-3">
             <div class="grid grid-cols-2 gap-2">
@@ -900,7 +901,7 @@
         <div class="flex flex-wrap items-center gap-2.5 mb-3">
           <i class="fas fa-star text-accent-cyan"></i>
           <span class="font-bold text-lg">StarNest</span>
-          <span class="font-mono text-[11px] px-2 py-0.5 rounded bg-accent-cyan/10 text-accent-cyan border border-accent-cyan/25">v1.0.0</span>
+          <span class="font-mono text-[11px] px-2 py-0.5 rounded bg-accent-cyan/10 text-accent-cyan border border-accent-cyan/25">v2.2.0</span>
           <span class="text-[11px] px-2 py-0.5 rounded bg-accent-violet/15 text-accent-purple border border-accent-violet/30">MIT License</span>
         </div>
         <p class="text-sm text-gray-400 leading-relaxed mb-5"><em>An end-to-end interactive photometric and kinematic pipeline for open star cluster analysis using Gaia DR3 astrometry, Gaussian Mixture Models, IRSA dust extinction, and PARSEC isochrones.</em></p>
@@ -965,7 +966,7 @@
   <!-- ===== Footer variant B: slim status bar (workspace tabs only) ===== -->
   <footer id="footer-workspace" class="fixed bottom-0 inset-x-0 z-40 h-9 hidden items-center justify-between bg-space-950/95 backdrop-blur-md border-t border-white/[0.06] px-6 text-[11px] text-gray-400">
     <div class="flex items-center gap-3 min-w-0">
-      <span class="font-mono px-1.5 py-0.5 rounded bg-accent-cyan/10 text-accent-cyan border border-accent-cyan/25">StarNest v1.0.0</span>
+      <span class="font-mono px-1.5 py-0.5 rounded bg-accent-cyan/10 text-accent-cyan border border-accent-cyan/25">StarNest v2.2.0</span>
       <span class="truncate">Stage: <span id="footer-stage" class="text-gray-200">Membership</span></span>
     </div>
     <div class="flex items-center gap-4">
@@ -1000,6 +1001,7 @@
 
   <script src="assets/js/app.js"></script>
   <script src="assets/js/panels.js"></script>
+  <script src="assets/js/release.js"></script>
   <script src="assets/js/footer.js"></script>
 </body>
 </html>

@@ -43,7 +43,8 @@ WARNING_COLOUR = '#b00020'
 def msr_figure(msr_records: list, title: str = '') -> Figure:
     """Mass segregation ratio Lambda_MSR vs number of heaviest stars (Allison et al. 2009). Lambda = 1: no segregation. Error bars: 68 % of random draws."""
     f = Figure(figsize=(7, 5)); ax = f.subplots()
-    r = [x for x in msr_records if np.isfinite(x.get('Lambda', np.nan))]
+    # records can carry Lambda=None (NaN round-tripped through JSON): np.isfinite(None) raises TypeError
+    r = [x for x in msr_records if all(isinstance(x.get(k), (int, float)) and np.isfinite(x[k]) for k in ('Lambda', 'Lambda_lo', 'Lambda_hi'))]
     n = np.array([x['N'] for x in r], float); lam = np.array([x['Lambda'] for x in r])
     lo = np.array([x['Lambda_lo'] for x in r]); hi = np.array([x['Lambda_hi'] for x in r])
     ax.errorbar(n, lam, yerr=[lam - lo, hi - lam], fmt='o-', color='tab:blue', capsize=4)

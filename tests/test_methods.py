@@ -343,3 +343,51 @@ def test_existing_routes_unchanged_after_phase1(api):
     assert c.get('/api/health').status_code == 200
     r = c.post('/api/compute-kinematics', json=dict(filename=main.MEMBERS_NAME))
     assert r.status_code == 200 and 'positions_3d' in r.json()
+
+
+def test_wide_dm_prior_lets_the_cmd_set_the_distance():
+    """Phase 3: with the default 0.05 mag prior a wrong parallax distance (here +0.5 mag) drags the fit; a 1 mag prior lets the CMD win."""
+    syn, iso = _cmd_cluster()
+    wrong = DM_TRUE + 0.5
+    narrow = E.fit_isochrone_likelihood(syn, iso, wrong, None, 'free')
+    wide = E.fit_isochrone_likelihood(syn, iso, wrong, None, 'free', dm_prior_sigma=1.0)
+    assert abs(wide['DM'] - DM_TRUE) < abs(narrow['DM'] - DM_TRUE) and abs(wide['DM'] - DM_TRUE) < 0.15
+    assert E.fit_isochrone_likelihood(syn, iso, DM_TRUE, None, 'free')['DM'] == pytest.approx(
+        E.fit_isochrone_likelihood(syn, iso, DM_TRUE, None, 'free', dm_prior_sigma=E.DM_PRIOR_SIGMA)['DM'])      # default unchanged
+
+
+# ---------------- additive flags: dust warning (|b| < 5 deg, SFD) and f_bin pegged ----------------
+def test_galactic_b_known_positions():
+    assert E.galactic_b_deg(192.85948, 27.12825) == pytest.approx(90.0, abs=1e-6)          # the north Galactic pole itself
+    assert E.galactic_b_deg(266.405, -28.936) == pytest.approx(0.0, abs=0.01)                # Sgr A*: Galactic centre, b = 0
+    assert E.galactic_b_deg(131.0, -53.0) < 0                                                  # NGC 2910 region: b ~ -1.2
+
+
+def test_dust_warning_only_for_sfd_at_low_latitude():
+    low = pd.DataFrame({E.COL['ra']: [138.5, 138.6], E.COL['dec']: [-53.0, -53.0]})             # NGC 2910: b ~ -1.2
+    high = pd.DataFrame({E.COL['ra']: [186.0, 186.1], E.COL['dec']: [26.0, 26.0]})              # Melotte 111: b ~ +84
+    assert 'DUST WARNING' in E.dust_warning(low, 'center') and 'DUST WARNING' in E.dust_warning(low, 'sfd')
+    assert E.dust_warning(high, 'center') is None
+    for src in ('fixed', 'fixed (IRSA not queried yet)', 'free', 'bayestar'):
+        assert E.dust_warning(low, src) is None                                                 # E(B-V) typed / fitted / 3-D map: no SFD caveat
+    assert E.dust_warning(pd.DataFrame({'x': [1]}), 'center') is None                          # no coordinates: silent, never raises
+
+
+def test_fbin_pegged_flag_additive_and_threshold(monkeypatch):
+    syn, iso = _cmd_cluster()
+    r = E.fit_isochrone_likelihood(syn, iso, DM_TRUE, None, 'free')
+    assert r['f_bin_pegged'] in (None, 'upper', 'lower') and r['fit_valid'] == (r['f_bin_pegged'] != 'upper')
+    assert E.fit_isochrone_likelihood(syn, iso, DM_TRUE, None, 'free', fit_binaries=False)['f_bin_pegged'] is None     # f_bin fixed at 0 by construction
+    monkeypatch.setattr(E, 'F_BIN_PEG_HI', 0.0)                                                 # force: any fit counts as pegged upper
+    r2 = E.fit_isochrone_likelihood(syn, iso, DM_TRUE, None, 'free')
+    assert r2['f_bin_pegged'] == 'upper' and r2['fit_valid'] is False and r2['A_V'] == r['A_V']   # flag only: numbers unchanged
+
+
+def test_av_pegged_flag_additive_and_threshold(monkeypatch):
+    syn, iso = _cmd_cluster()
+    r = E.fit_isochrone_likelihood(syn, iso, DM_TRUE, None, 'free')
+    assert r['av_pegged'] in (None, 'lower', 'upper') and E.AV_BOUNDS == (0.0, 5.0) and E.AV_PEG_TOL == 0.01
+    assert r['av_pegged'] == ('lower' if r['A_V'] <= 0.01 else 'upper' if r['A_V'] >= 4.99 else None)
+    monkeypatch.setattr(E, 'AV_PEG_TOL', 100.0)                                                 # force: any A_V counts as pegged
+    r2 = E.fit_isochrone_likelihood(syn, iso, DM_TRUE, None, 'free')
+    assert r2['av_pegged'] == 'lower' and r2['A_V'] == r['A_V'] and r2['d_pc'] == r['d_pc'] and r2['fit_valid'] == r['fit_valid']   # flag only: numbers unchanged

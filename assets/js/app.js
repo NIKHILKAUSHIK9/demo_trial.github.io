@@ -932,7 +932,8 @@
             Number.isFinite(plx) && Number.isFinite(eplx) && (plx / eplx) > plxErrMin &&
             Number.isFinite(epmde) && epmde < epmdeMax &&
             Number.isFinite(gofal) && gofal < gofalMax &&
-            Number.isFinite(nper) && nper > nperMin
+            Number.isFinite(nper) && nper > nperMin &&
+            !(params.drop_unreliable && Number(r.unreliable_astrometry) === 1)     // DR4: flagged astrometry dropped (same rule as gmm.apply_quality_cuts)
           );
         });
 
@@ -1953,7 +1954,8 @@
         k: kVal === 'auto' ? null : parseInt(kVal, 10),
         gmm_opt: document.getElementById('input-gmm-opt').value,
         plx_zp: parseFloat(document.getElementById('input-gmm-plxzp').value) || 0.0,
-        ...(window.starnestClusterRuleParams ? window.starnestClusterRuleParams() : {})   // cluster_rule / lit_pm / lit_plx from the panel (Python backend only)
+        ...(window.starnestClusterRuleParams ? window.starnestClusterRuleParams() : {}),   // cluster_rule / lit_pm / lit_plx from the panel (Python backend only)
+        ...(window.starnestQualityParams ? window.starnestQualityParams() : {})            // DR4 only: quality_preset / drop_unreliable / keep_unvetted (release.js)
       };
 
       try {
@@ -2816,7 +2818,7 @@
                      ? 'Assumed completeness model (illustrative, G50 = 17.2; not measured from data)'
                      : `Measured completeness (retained fraction after quality cuts)${Number.isFinite(data.completeness.g_lim) ? ' \u2014 G_lim = ' + data.completeness.g_lim.toFixed(1) : ' \u2014 threshold never reached, default limit used'}`,
                    font: { size: 13, color: '#e5e7eb' } },
-          xaxis: { ...getPlotlyLayout().xaxis, title: 'G magnitude' },
+          xaxis: { ...getPlotlyLayout().xaxis, title: 'G magnitude', range: window.StarnestRelease ? window.StarnestRelease.gRange(data.completeness.mag) : undefined },
           yaxis: { ...getPlotlyLayout().yaxis, title: 'Completeness Fraction', range: [0, 1.1] },
           legend: { font: { color: '#d1d5db' }, bgcolor: 'rgba(0,0,0,0)' }
         }), PLOTLY_CONFIG);
@@ -3022,7 +3024,15 @@
           if (!file) return;
           showModuleError('gmm-error-box', 'gmm-error-text', null);
           const text = await file.text();
-          const rows = parseCSVText(text);
+          let rows = parseCSVText(text);
+          const prep = window.StarnestRelease ? window.StarnestRelease.prepare(rows, file.name) : { rows, info: null, error: null };   // release.js: detect DR3/DR4, alias DR4 columns, per-star parallax bias
+          if (prep.error) {                                          // a forced release that contradicts the columns: refuse, load nothing
+            window.StarnestRelease.showError(prep.error);
+            showModuleError('gmm-error-box', 'gmm-error-text', prep.error);
+            showToast(prep.error, 'error');
+            return;
+          }
+          rows = prep.rows;
           const missing = validateColumnsJS(rows);
           if (missing.length > 0) {
             const msg = `Missing required columns: [${missing.map(c => `'${c}'`).join(', ')}]`;
@@ -3030,6 +3040,7 @@
             showToast(msg, 'error');
             return;
           }
+          if (window.StarnestRelease) window.StarnestRelease.show(prep.info, null);
           localStore.files[file.name] = rows;
           localStore.ver[file.name] = ++localStore.verCounter;      // same name, new content -> caches invalid
           localStore.activeClusterName = file.name;
@@ -3041,6 +3052,7 @@
           // Also attempt upload to FastAPI backend if running locally
           const formData = new FormData();
           formData.append('file', file);
+          if (window.StarnestRelease) window.StarnestRelease.addFormFields(formData);   // release + plx_correction selectors
           try {
             const res = await fetch(API_BASE + '/upload-raw', { method: 'POST', body: formData });
             if (res.ok) {
@@ -3049,6 +3061,15 @@
               window.rawFileName = json.filename;
               localStore.files[json.filename] = rows;
               localStore.ver[json.filename] = localStore.ver[file.name];
+              if (window.StarnestRelease) window.StarnestRelease.show(prep.info, json);   // the back end's release / epoch / warnings win
+            } else if (res.status === 400) {                          // back end refused the file (e.g. release contradicts the columns)
+              const j = await res.json().catch(() => ({}));
+              const msg = j.detail || 'The back end refused this file.';
+              delete localStore.files[file.name]; window.rawFileName = null; window.globalFileName = null;
+              if (window.StarnestRelease) window.StarnestRelease.showError(msg);
+              showModuleError('gmm-error-box', 'gmm-error-text', msg);
+              showToast(msg, 'error');
+              return;
             }
           } catch (_) { /* Local in-browser store handles it */ }
 

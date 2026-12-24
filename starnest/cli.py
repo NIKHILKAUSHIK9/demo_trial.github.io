@@ -97,8 +97,14 @@ def load_config(path: str) -> dict:
     for c in cfg['clusters']:
         if not isinstance(c, dict) or not c.get('name') or not c.get('csv'):
             raise ConfigError("every cluster needs 'name' and 'csv'")
-        if set(c) - {'name', 'csv'} - set(STEPS):
-            raise ConfigError(f"cluster {c['name']}: unknown keys {sorted(set(c) - {'name', 'csv'} - set(STEPS))}")
+        if set(c) - {'name', 'csv', 'release', 'plx_correction', 'phot_offset'} - set(STEPS):
+            raise ConfigError(f"cluster {c['name']}: unknown keys {sorted(set(c) - {'name', 'csv', 'release', 'plx_correction', 'phot_offset'} - set(STEPS))}")
+        if str(c.get('phot_offset', 'none')).lower() not in ('none', 'dr3_equivalent'):
+            raise ConfigError(f"cluster {c['name']}: phot_offset must be none or dr3_equivalent (got {c.get('phot_offset')!r})")
+        if str(c.get('plx_correction', 'auto')).lower() not in ('auto', 'bias_column', 'none'):
+            raise ConfigError(f"cluster {c['name']}: plx_correction must be auto, bias_column or none (got {c.get('plx_correction')!r})")
+        if str(c.get('release', 'auto')).lower() not in ('auto', 'dr3', 'dr4'):
+            raise ConfigError(f"cluster {c['name']}: release must be auto, DR3 or DR4 (got {c.get('release')!r})")
         c['slug'] = re.sub(r'[^A-Za-z0-9_.-]+', '_', str(c['name']))
         if c['slug'] in seen:
             raise ConfigError(f"duplicate cluster name {c['name']!r}")
@@ -149,10 +155,14 @@ def run_cluster(client, api, c: dict, steps: list, out_root: str) -> dict:
             raise RuntimeError(f'HTTP {r.status_code}: {detail}')
         return r.json()
 
-    up = client.post(API + '/upload-raw', files={'file': (fname, open(c['csv_path'], 'rb'), 'text/csv')}, headers=hdr)
+    with open(c['csv_path'], 'rb') as fh:
+        up = client.post(API + '/upload-raw', files={'file': (fname, fh, 'text/csv')}, data={'release': str(c.get('release', 'auto')), 'plx_correction': str(c.get('plx_correction', 'auto')).lower(), 'phot_offset': str(c.get('phot_offset', 'none')).lower()}, headers=hdr)
+    release_info = {}
     if up.status_code != 200:
         errors['upload'] = f'HTTP {up.status_code}: {up.text[:300]}'
         steps = []
+    else:
+        release_info = {k: v for k, v in up.json().items() if k in ('release', 'release_detected', 'schema', 'epoch', 'parallax_correction', 'missing_columns', 'target', 'warnings', 'completeness', 'parallax_bias_median', 'n_parallax_corrected', 'photometric_offset', 'photometric_offset_values', 'photometric_offset_g_max', 'n_photometry_shifted')}
     for s in steps:
         if any(n in errors or n not in res for n in STEP_NEEDS[s] if n in steps or n in errors):
             errors[s] = 'skipped: ' + ', '.join(n for n in STEP_NEEDS[s] if n in errors) + ' failed'
@@ -196,6 +206,10 @@ def run_cluster(client, api, c: dict, steps: list, out_root: str) -> dict:
         warnings.append('likelihood isochrone fit did not converge')
     if imf.get('limit_note'):
         warnings.append(imf['limit_note'])
+    from . import imf as IMF
+    _w = IMF.lower_edge_warning(imf.get('mle'), imf.get('fit_min_source'))
+    if _w:
+        warnings.append(_w)
     if (res.get('dynamics') or {}).get('mass_source', '').endswith('(lower limit)'):
         warnings.append('Dynamics mass is the sum of observed stars (lower limit): tidal radius and relaxation time are underestimated')
     warnings += [f'step {k} failed: {v}' for k, v in errors.items()]
@@ -221,9 +235,17 @@ def run_cluster(client, api, c: dict, steps: list, out_root: str) -> dict:
             errors['report'] = f'figure/report export failed: {e}'
             row['status'] = 'partial' if res.get('gmm') else 'failed'
     compact = {k: {kk: vv for kk, vv in v.items() if not isinstance(vv, (list, dict))} for k, v in res.items()}
+    _m = imf.get('mle') or {}
+    compact['imf_fit'] = {k: v for k, v in dict(method=imf.get('method'), fit_min_source=imf.get('fit_min_source'), g_lim=imf.get('g_lim'), m_min_measured=imf.get('m_min'),
+                                                  m_min_fit=_m.get('m_min'), m_max_fit=_m.get('m_max'), m_obs_min=_m.get('m_obs_min'), n_in_fit=_m.get('n'),
+                                                  gamma_err_fisher=_m.get('gamma_err_fisher'), lower_edge_p=_m.get('lower_edge_p'), lower_edge_loose=_m.get('lower_edge_loose')).items()}
+    _gs = (res.get('gmm') or {}).get('stats') or {}
+    compact['gmm_fit'] = {k: _gs.get(k) for k in ('k', 'n_input', 'total', 'n_fit') if _gs.get(k) is not None}     # k = BIC-chosen number of GMM components
     json.dump(dict(cluster=c['name'], errors=errors, warnings=warnings, scalars=compact), open(os.path.join(out_dir, 'result.json'), 'w'), indent=1, default=str)
     api._SESSIONS.pop(sid, None)
-    return dict(row=row, files=files, errors=errors)
+    gst = (res.get('gmm') or {}).get('stats') or {}
+    release_info.update({k: gst.get(k) for k in ('quality_preset', 'quality_used', 'unvetted', 'gspphot') if gst.get(k) is not None})
+    return dict(row=row, files=files, errors=errors, release=release_info)
 
 
 def _versions() -> dict:
@@ -253,7 +275,7 @@ def build_manifest(cfg: dict, results: list, started: str, argv: list) -> dict:
     return dict(started_utc=started, finished_utc=datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), command=argv, python=sys.version.split()[0],
                 platform=platform.platform(), packages=_versions(), steps=cfg['steps'], parsec_grid=grid, parsec_source_setting=EXT.PARSEC_SOURCE,
                 clusters=[dict(name=c['name'], input_csv=c['csv_path'], input_sha256=sha256_file(c['csv_path']), input_bytes=os.path.getsize(c['csv_path']),
-                               parameters=c['params'], status=r['row']['status'], errors=r['errors'], outputs=[os.path.relpath(f, cfg['output_dir_resolved']) for f in r['files']])
+                               parameters=c['params'], release=r.get('release'), status=r['row']['status'], errors=r['errors'], outputs=[os.path.relpath(f, cfg['output_dir_resolved']) for f in r['files']])
                           for c, r in zip(cfg['clusters'], results)])
 
 

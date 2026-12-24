@@ -2,14 +2,16 @@
 
 [![CI](https://github.com/NIKHILKAUSHIK9/StarNest/actions/workflows/ci.yml/badge.svg)](https://github.com/NIKHILKAUSHIK9/StarNest/actions/workflows/ci.yml)
 
-**Photometry and kinematics of open star clusters with Gaia DR3**: from a raw Gaia cone-search CSV to cluster members, extinction, an isochrone fit, 3-D / proper-motion kinematics and a mass-function comparison, in one web app and as plain Python modules.
+**Photometry and kinematics of open star clusters with Gaia DR3 (DR4 support in v2.2.0 is experimental: see section 7)**: from a raw Gaia cone-search CSV to cluster members, extinction, an isochrone fit, 3-D / proper-motion kinematics and a mass-function comparison, in one web app and as plain Python modules.
 
 | | |
 |---|---|
 | Live app | <https://starnest.streamlit.app/> |
-| Example cluster | UPK 545 (Gaia DR3 cone search, 71 830 sources) |
+| Example cluster | UPK 545 (Gaia DR3 cone search, 36 432 sources) |
 | Language / stack | Python 3.10+ (NumPy, pandas, SciPy, scikit-learn, Astropy/astroquery, FastAPI) + HTML/JS front end (Plotly) |
+| Version | 2.2.0 (see `CHANGELOG.md`) |
 | Licence | MIT (see `LICENSE`) |
+| Security | Report privately: see `SECURITY.md` |
 
 ---
 
@@ -83,6 +85,26 @@ The input is a Gaia DR3 CSV exported from VizieR (catalogue `I/355/gaiadr3`) wit
 | `Gmag`, `BPmag`, `RPmag`, `BP-RP` | Gaia magnitudes and colour (Vega) | mag | CMD, extinction |
 | `RUWE`, `gofAL`, `Nper` | Astrometric quality flags | - | quality cut |
 
+**Gaia DR4 files (Gaia Archive export) - preview.** An archive CSV is read as well. The release is detected from the column names (a file with
+`tentative_parallax_bias`, `unreliable_astrometry` or `unreliable_g_photometry` is DR4) and the columns are mapped to the names in the table above
+(`parallax` to `Plx`, `visibility_periods_used` to `Nper`, `astrometric_gof_al` to `gofAL`, `phot_g_mean_mag` to `Gmag`, and so on). `true`/`false`
+flags become 1/0, the `target_*` columns and the archive's `epoch` column (the target's epoch, not the data epoch) are dropped, and
+`/api/upload-raw` answers with `release`, `epoch` and `missing_columns`. An optional `release` form field (`auto`, `DR3`, `DR4`) or a per-cluster
+`release:` key in the batch config forces the release; a value that contradicts the columns is refused with HTTP 400.
+
+What this does **not** do yet: DR4 parallaxes are used as exported (no `tentative_parallax_bias` correction), the quality cuts are unchanged,
+and the in-browser fallback engine still expects the DR3 names. Results from DR4 files are therefore not validated; see the upgrade plan.
+
+A VizieR export that holds a second table (a `#Table` block after the first) is read up to that block only.
+
+**Gaia DR4 quality rules (Phase 2).** DR3 files run exactly as before (quality preset `DR3` = the original cuts, no parallax correction). A DR4 file gets
+preset `DR4`: RUWE < 1.4, Nper > 19 (DR3's 10 scaled by the 66/34-month baseline), `E_PM_MAX` unchanged, stars flagged `unreliable_astrometry` dropped, and stars
+Gaia gave no quality solution (RUWE missing or Nper = 0) kept but marked `Quality_flag = 'unvetted'` (they count for membership, IMF and mass segregation; the
+velocity fits leave them out). Parallax: if the file has `tentative_parallax_bias`, `Plx = parallax - bias` per star (`Plx_raw` keeps the archive value); without
+that column nothing is applied and a warning is recorded. Config keys per cluster: `plx_correction: auto|bias_column|none`, and `gmm: {quality_preset: dr3}` to run a
+DR4 file with the DR3-equivalent cuts (sensitivity run). Every file is checked for truncation (row count equal to a query limit, or uneven azimuthal density):
+a truncated cone is an arbitrary subset of the sky, so re-export without a row limit. Photometric offsets between releases are reported, never applied.
+
 ### 3.1 Stage 1: quality cuts and GMM membership (`gmm.py`)
 
 **Quality cuts** keep stars with a well-behaved astrometric solution. A star must pass all of them.
@@ -151,6 +173,10 @@ Derived columns:
 | `M_G_corr` | `G - DM - A_G` (absolute, de-reddened G) |
 | `bp_rp_corr` | `(BP - A_BP) - (RP - A_RP)` (intrinsic colour) |
 | `M_G_obs`, `bp_rp_obs` | `G - DM` and observed `BP - RP` (not de-reddened) |
+
+**Low Galactic latitude warning (`dust_warning`).** The SFD value is the *total* Galactic dust column, an upper limit for a cluster inside the dust layer. At |b| < 5 deg it can exceed the cluster's own reddening several-fold: for NGC 2910 (b = -1.2 deg) SFD gives A_V = 5.0 while the CMD itself prefers about 0.75 (E(B-V) 0.27 against a literature 0.22). When E(B-V) comes from SFD and |b| < `DUST_WARN_B_DEG` (5), `/api/compute-cmd` (`meta.dust_warning`, also appended to `meta.note`) and `/api/fit-isochrone-likelihood` (`dust_warning`, only for `dust_source = sfd`) return a warning string; otherwise the field is `null`. No number changes. In that regime absolute masses, A_G and the isochrone distance are unreliable: type an E(B-V) or use `dust_source = free`, and read mass-function slopes as relative (DR3 against DR4), not absolute. Bayestar19 cannot help south of Dec about -30 deg.
+
+**Unconstrained binary fraction (`f_bin_pegged`, `fit_valid`).** `/api/fit-isochrone-likelihood` adds `f_bin_pegged` (`upper` when the fitted `f_bin` >= `F_BIN_PEG_HI` = 0.99, `lower` when <= `F_BIN_PEG_LO` = 0.01, else `null`) and `fit_valid` (`false` only for `upper`). An `f_bin` near 1 means almost every star sits on the equal-mass-binary sequence, which is unphysical: the likelihood then has no information on A_V, age or distance (Haffner 14: BIC keeps falling to the edge of the age grid with `f_bin` = 1). Treat such a fit as not constrained. The flag never alters the fit. The same response carries `av_pegged` (`lower` / `upper` / `null`): `A_V` within `AV_PEG_TOL` = 0.01 mag of its bound (`AV_BOUNDS` = 0 to 5). Then the bound or the dust-map prior, not the CMD, set `A_V` and the isochrone distance (NGC 2910: SFD prior 5.03 against an upper bound of 5.0). It also never alters the fit.
 
 ### 3.3 Stage 3: PARSEC isochrone and fit (`extinction_isochrone.py`)
 
@@ -250,6 +276,7 @@ starnest/                       Python package (pyproject.toml); no UI code, eve
   api.py                          FastAPI back end: per-visitor sessions, upload, routes, star types, masses
   schemas.py                      Pydantic request models (HTTP 400 naming the bad fields)
   gmm.py                          Stage 1: quality cuts, GMM membership, reliability diagnostics
+  gaia_release.py                 Reads Gaia DR3 (VizieR) and DR4 (Gaia Archive) CSVs; maps them to the column names above
   extinction_isochrone.py         Stages 2-3: IRSA extinction, PARSEC isochrone, fit quality, likelihood fit
   parsec_grid.py                  Local PARSEC grid: read, bilinear interpolation, A_V shift
   build_grid.py                   One-off download of that grid from CMD 3.8
@@ -258,16 +285,19 @@ starnest/                       Python package (pyproject.toml); no UI code, eve
   binaries.py, dynamics.py        Binary-aware masses; mass segregation, tidal radius, relaxation time, orbit
   cli.py, report.py               Batch runner; figure export and one-page report
 index.html                      Web page (markup)
-assets/                         css/styles.css; js/app.js (page logic, plots, in-browser fallback engine); js/panels.js (Python-only panels);
+assets/                         css/styles.css; js/app.js (page logic, plots, in-browser fallback engine); js/panels.js (Python-only panels); js/release.js (Gaia DR3 / DR4: release selector, badge, warnings, DR4 cuts, Archive-column aliases for the in-browser engine);
                                 js/footer.js (footer, citation modal); js/tailwind-config.js
 images/team/                    Team photos (file name = member name)
 streamlit_app/                  Streamlit Community Cloud entry point, bridge and its requirements
 tests/                          pytest suite (runs offline)
+phase4_kit/, phase6_kit/        Pre-registered DR3-against-DR4 validation scripts and diagnostics (section 7); not needed to run the app
 examples/                       Batch config, literature table template, verify.py (section 12.4)
 .github/workflows/ci.yml        pytest + ruff on every push
 pyproject.toml                  Package metadata and dependencies (extras: api, orbit, dust, dev); ruff and pytest settings
 requirements.txt                `-e .[api]`: the same dependencies, for tools that look for this file name
 CITATION.cff, .zenodo.json      Citation metadata (GitHub "Cite this repository") and Zenodo archive metadata
+CHANGELOG.md                    Release notes (2.2.0, 1.1.0, 1.0.0)
+SECURITY.md                     Security policy (GitHub shows it under the Security tab and next to the README)
 LICENSE                         MIT licence
 ```
 
@@ -299,6 +329,32 @@ Stage 2-3 functions (`apply_extinction`, `get_parsec`, `fit_quality`) are in `st
 - The mass function endpoint (`/compute-imf`) uses `MC_Mass` from `derive_columns`: a single-star main-sequence interpolation on the isochrone, so unresolved binaries are not modelled there and the masses depend on the age you set. The binary-aware masses and total cluster mass (`binaries.py`) are a separate endpoint and are not fed back into the mass-function slope.
 - `binaries.py` assumes a fixed synthetic binary fraction `F_BIN` = 0.5 with companions drawn from U(0, M_primary), injects no photometric errors into the synthetic cluster, and uses the assumed `F_BIN` (not the fraction measured from the observed stars) in `M_T = M_obs + M_unseen (1 + F_bin q) + M_WD`. The unseen mass is a single power law extrapolated to 0.09 Msun, so `M_T` carries a large systematic error.
 - Results depend on the Gaia zero-point (`PLX_ZP`); the default is 0.
+
+### Gaia DR3 against DR4: Phase 6 validation (v2.2.0) did NOT pass
+
+v2.2.0 adds a Gaia DR4 input path (`starnest/gaia_release.py`: DR4 per-star parallax bias, DR4 quality preset, unvetted-row handling). Before release, six clusters were run on both releases and compared against limits fixed in advance (`phase6_kit/`). **The comparison gate failed. Limits were not moved after seeing the data.**
+
+| Cluster | d_plx pull (limit 1.0) | sigma_1D pull (limit 1.0) | IMF slope, common mass range (limit 2.0) |
+|---|---|---|---|
+| UBC 52 | 0.84 pass | 0.83 pass | -0.38 pass |
+| UPK 545 | 0.93 pass | 2.04 **fail** | -0.51 pass |
+| Haffner 14 | 2.77 **fail** | 4.36 **fail** | -4.58 **fail** |
+| Melotte 111 | 0.99 pass (marginal) | 0.92 pass | -0.62 pass |
+| NGC 2910 | 5.29 **fail** | 2.16 **fail** | -1.19 pass |
+| Ruprecht 147 | 1.25 **fail** | 1.07 **fail** | not computable |
+
+What the failures mean, and what they do not:
+
+- **Distance.** All six distance pulls are positive: the DR3 distance is the larger one in every cluster. Shared-star tests show a common offset of about 8-9 micro-arcsec between the two releases' calibrated parallaxes, equal to the documented systematics (DR4 8.0, DR3 11.6 micro-arcsec). The gate uses sampling-only errors, so it cannot pass for a cluster whose statistical parallax error is below about 8 micro-arcsec (Haffner 14 at 0.27 mas, NGC 2910, Ruprecht 147). That is a design flaw of the gate, not evidence that either release is wrong; the limit stays as registered and a systematic floor will be pre-registered for v1.2. A per-star zero-point option exists as a secondary check only (it was declared before it was run and does not replace the gate); making it the DR3 default is deferred to v1.2 after an independent test.
+- **Velocity dispersion.** sigma_1D differs mostly through member composition and DR3's roughly 3x larger proper-motion errors (Haffner 14: shared members 0.78 vs 0.65 km/s). Inflating the errors by the documented 1.05-1.3 factor does not close the gap (best case still 2.8 sigma).
+- **Low Galactic latitude (|b| < 5 deg: NGC 2910 b = -1.2, UBC 52 +1.5, Haffner 14 -2.1).** The SFD dust column is the total Galactic column; for NGC 2910 it gives A_V = 5.0 while the CMD prefers 0.75 (literature E(B-V) 0.22). Absolute masses, A_G and isochrone distances there are unreliable, and fixing E(B-V) changes the fitted slopes by 1-2 in Gamma. Treat mass-function slopes of such clusters as relative (DR3 against DR4), not absolute. The API returns `dust_warning` in this regime. The NGC 2910 DR4 isochrone-distance check fails (7.52) in the gate run, which used the SFD column.
+- **Haffner 14.** The CMD likelihood does not constrain age or A_V: BIC keeps falling to the edge of the age grid with the binary fraction pegged at 1.0. The age 8.6 is a frozen literature value; absolute Haffner 14 masses are not trustworthy. `f_bin_pegged` / `fit_valid` flag such fits.
+- **UPK 545.** The pre-registered check against Gaia GSP-Phot extinction failed (A_G 0.204 from the CMD against 0.535 from GSP-Phot, pull -3.3). A free-A_V fit prefers an A_V near 0 (pegged at the lower bound in DR4), so the CMD and GSP-Phot disagree and the cause is unresolved.
+- **Other.** Melotte 111's DR3 IMF completeness limit (G = 10.5) is implausible; its IMF was compared on the common range. Ruprecht 147 was re-run with a +-60 pc distance window after the first run used a window that admitted field stars (configuration error; the first run is archived); its IMF step does not complete (one complete bin).
+
+- **Isochrone distance is bound-limited in places (exploratory [M/H] re-run, not a re-score).** Re-running the [M/H]-dependent steps with literature [M/H] values (`phase6_kit/phase6_mh_rerun.py`) left membership unchanged and moved d_iso by up to +12 pc for the nearby clusters. For NGC 2910 both releases end with A_V on the upper bound (5.0) and the DR4 d_iso jumps from 1601 to 1244 pc between [M/H] = 0 and 0.20, so the fit has more than one basin in A_V; its agreement with the parallax distance is weak evidence because the distance-modulus prior is tied to the parallax. Melotte 111 ends with A_V on the lower bound. `av_pegged` flags such fits. The pre-registered verdicts above were not changed.
+
+Until a gate with pre-registered systematic floors passes, treat DR4 results as experimental and compare DR3 and DR4 outputs on the same members before drawing astrophysical conclusions.
 
 ## 8. Team
 

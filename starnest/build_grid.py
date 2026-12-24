@@ -35,6 +35,7 @@ _ROOT = os.environ.get('STARNEST_ROOT') or os.path.dirname(os.path.dirname(os.pa
 OUT_PATH = os.path.join(_ROOT, 'data', 'parsec_grid.parquet')
 CACHE_DIR = os.path.join(_ROOT, 'data', '_grid_cache')   # raw per-[M/H] downloads (resume)
 AGE_LO, AGE_HI, DLOGAGE = 6.6, 10.1, 0.05          # log10(age/yr) nodes
+MAX_TOPUP = 3                                       # at most this many missing ages per [M/H] are re-requested singly
 MH_LO, MH_HI, DMH = -0.5, 0.5, 0.1                 # [M/H] nodes
 REF_LOGAGE, REF_MH, REF_AV = 8.0, 0.0, 1.0         # reference isochrone for the extinction coefficients (also checked at 3 x REF_AV)
 INTERP_CHECK_POINTS = [(8.025, 0.05), (7.125, -0.25), (9.575, 0.35)]    # off-grid (logAge, [M/H]) requested from CMD for the interpolation check
@@ -143,6 +144,15 @@ def download_nodes(fetch, ages, mhs, cache_dir: str, resume: bool) -> pd.DataFra
         iso['MH_node'] = round(float(mh), 4)
         got = set(iso['logAge_node'].unique())
         missing = [a for a in ages if round(float(a), 4) not in got]
+        if 0 < len(missing) <= MAX_TOPUP:                       # the age-range answer can lose an end node: fetch those ages one by one
+            for a in missing:
+                print(f'[M/H]={mh:+.2f}: logAge {float(a):.2f} missing from the range answer; requesting it alone ...', file=sys.stderr)
+                one = _parse(fetch.single(float(a), float(mh), 0.0), float(mh))
+                one['logAge_node'] = round(float(a), 4)
+                one['MH_node'] = round(float(mh), 4)
+                iso = pd.concat([iso, one], ignore_index=True)
+            got = set(iso['logAge_node'].unique())
+            missing = [a for a in ages if round(float(a), 4) not in got]
         if missing:
             raise RuntimeError(f'[M/H]={mh:+.2f}: ages missing from the CMD answer: {missing[:5]}...')
         frames.append(iso)

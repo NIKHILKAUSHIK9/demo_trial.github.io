@@ -1,0 +1,26 @@
+# Phase 6 cluster table. ONE row per cluster; add a row to add a cluster (no code change).
+# Run from the StarNest root:  python phase6_kit/phase6_prepare.py --stage all
+#
+# Keys per cluster
+#   name            label used in every output (no spaces)
+#   dr3_csv/dr4_csv raw export of each release, SAME cone (re-export DR3 with the same notebook: GAIA_TABLE='gaiadr3.gaia_source')
+#   cone_dr3/cone_dr4  OPTIONAL {ra, dec, radius_arcmin} = the cone you typed in the query. Preferred: exact. If omitted the cone is ESTIMATED
+#                   from the stars (smallest circle containing every row), which can only under-estimate the true radius a little.
+#   distance_lit    literature distance (pc): window CENTRE and prior only, never fitted
+#   half_width      distance half-window (pc). null -> derived by the frozen CMD-independent rule (see README, stage pass1 / halfwidth)
+#   accept_row_cap  OPTIONAL true: accept a file whose row count equals a typical query cap (default: refuse, it is a truncated export)
+#   logAge, mh      isochrone age and [M/H]. mh 0.0 = ASSUMED (flagged in the clip report); confirm against your own literature value.
+# Same half_width, age and [M/H] are used for DR3 and DR4: the ONLY thing that differs between the two runs is the release.
+defaults:
+  data_dir: data                 # where the raw files live (relative to the StarNest root)
+  out_dir: phase6                # everything generated goes here
+  dr3_plx_zp_mas: -0.017         # global DR3 parallax zero-point used for DR3 distances (Gaia DR3 quasar median); DR4 uses its per-star bias
+  pass1_fraction: 0.96           # pass-1 half-window = fraction * distance_lit (almost no distance cut)
+  clip_safety: 0.995             # common circle radius is shrunk by this factor so no edge star sits on the boundary
+clusters:
+  - {name: UBC52,      dr3_csv: UBC52_gaiadr3_raw.csv,      dr4_csv: UBC52_gaiadr4_raw.csv,      distance_lit: 2325, half_width: 1200, logAge: 8.8,    mh: 0.0}
+  - {name: UPK545,     dr3_csv: UPK545_gaiadr3_raw.csv,     dr4_csv: UPK545_gaiadr4_raw.csv,     distance_lit: 341,  half_width: 195.5, logAge: 8.91, mh: 0.0}
+  - {name: Haffner14,  dr3_csv: Haffner14_gaiadr3_raw.csv,  dr4_csv: Haffner14_gaiadr4_raw.csv,  distance_lit: 4800, half_width: 1990, logAge: 8.6,   mh: 0.22}
+  - {name: Melotte111, dr3_csv: Melotte111_gaiadr3_raw.csv, dr4_csv: Melotte111_gaiadr4_raw.csv, distance_lit: 87,   half_width: 5,    logAge: 8.8706, mh: 0.0}
+  - {name: Ruprecht147, dr3_csv: Ruprecht147_gaiadr3_raw.csv, dr4_csv: Ruprecht147_gaiadr4_raw.csv, distance_lit: 291, half_width: 60,  logAge: 9.3,  mh: 0.0}   # CHANGED 2026-12-22 from 240: the 240 pc window (51-531 pc) let the GMM lock onto a field population (sigma_1D ~21 km/s). 60 pc = literature-centred 231-351 pc, fixed before the re-run. First run archived, not deleted.
+  - {name: NGC2910,    dr3_csv: NGC2910_gaiadr3_raw.csv,    dr4_csv: NGC2910_gaiadr4_raw.csv,    distance_lit: 1220, half_width: null, logAge: 8.017, mh: 0.0}

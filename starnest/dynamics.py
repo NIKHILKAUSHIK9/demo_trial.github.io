@@ -29,6 +29,8 @@ OORT_A, OORT_B = 15.3, -11.9    # km/s/kpc (Bovy 2017)
 G_PC_KMS2_MSUN = 4.30091e-3     # pc (km/s)^2 / Msun
 PC_PER_KMS_IN_MYR = 0.9778      # 1 pc / (km/s) = 0.9778 Myr
 D_FACTOR = 2.0                  # cluster diameter D = D_FACTOR x r_hm for the crossing time
+SIGMA_3D_FACTOR = 3 ** 0.5     # relaxation time uses the 3-D rms speed = sqrt(3) x sigma_1D; set 1.0 for the pre-fix value
+TAIL_MIN_LOS_ANGLE_DEG = 30.0  # orbit tangent closer than this to the line of sight: parallax scatter mimics a tail, do not call one
 ORBIT_T_MYR = 50.0              # orbit integrated this far back and forward (tail check)
 ORBIT_N_STEPS = 501
 R0_KPC, V0_KMS = 8.0, 220.0     # galpy MWPotential2014 natural units
@@ -80,11 +82,11 @@ def tidal_radius(mass_msun: float, a: float = OORT_A, b: float = OORT_B) -> floa
 def relaxation_time(n_stars: int, r_hm_pc: float, sigma_kms: float, d_factor: float = D_FACTOR) -> dict:
     """Relaxation time in Myr: t_E = N / (8 ln N) * D / sigma_v.
     TERMINOLOGY: N = number of stars (use the TOTAL, e.g. M_T / <m>, not just the observed members, when known); D = d_factor x r_hm (pc);
-    sigma_v = velocity dispersion (km/s); t_cross = D / sigma_v.
+    sigma_kms = 1-D dispersion (sigma_v = SIGMA_3D_FACTOR x sigma_kms); t_cross = D / sigma_v.
     WORKFLOW: 1) t_cross = D / sigma in Myr; 2) multiply by N / (8 ln N)."""
     if n_stars < 2 or r_hm_pc <= 0 or sigma_kms <= 0:
         raise ValueError('need n_stars >= 2, r_hm > 0, sigma > 0.')
-    t_cross = d_factor * r_hm_pc / sigma_kms * PC_PER_KMS_IN_MYR
+    t_cross = d_factor * r_hm_pc / (SIGMA_3D_FACTOR * sigma_kms) * PC_PER_KMS_IN_MYR
     return dict(t_cross_myr=float(t_cross), t_relax_myr=float(n_stars / (8.0 * np.log(n_stars)) * t_cross), n_stars=int(n_stars))
 
 
@@ -119,5 +121,9 @@ def orbit_tail_check(ra, dec, plx_mas, pmra, pmde, rv_kms, xyz_members_pc: np.nd
     elong = float(np.sqrt(w[2] / max(np.mean(w[:2]), 1e-12)))
     cosang = abs(float(np.dot(v[:, 2], tangent)))
     ang = float(np.degrees(np.arccos(np.clip(cosang, -1, 1))))
-    return dict(elongation=elong, angle_deg=ang, tail_like=bool(elong >= TAIL_ELONGATION_MIN and ang <= TAIL_ANGLE_MAX_DEG),
+    los = P.mean(0) / np.linalg.norm(P.mean(0))
+    los_ang = float(np.degrees(np.arccos(np.clip(abs(float(np.dot(tangent, los))), -1, 1))))
+    degenerate = los_ang < TAIL_MIN_LOS_ANGLE_DEG
+    return dict(elongation=elong, angle_deg=ang, los_angle_deg=los_ang, los_degenerate=bool(degenerate),
+                tail_like=bool(elong >= TAIL_ELONGATION_MIN and ang <= TAIL_ANGLE_MAX_DEG and not degenerate),
                 orbit_path_pc=path, t_myr=np.asarray(ts.value), orbit_tangent=tangent, principal_axis=v[:, 2])

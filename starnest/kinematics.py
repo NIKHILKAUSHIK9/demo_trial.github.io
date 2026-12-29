@@ -170,10 +170,17 @@ def perspective_correction(ra, dec, pmra, pmde, plx, rv_cluster):
     TERMINOLOGY: rv_cluster = mean radial velocity (km/s, + = receding); theta = angular offset from the centre (rad); plx = parallax (mas).
     A star at offset theta from the centre direction moving with the common space velocity V has mu = (V_t - v_r*theta)/d, so the
     cluster looks like it is shrinking (v_r > 0) or expanding (v_r < 0) even if nothing moves internally. Delta_mu = -(v_r*plx/k)*theta.
-    WORKFLOW: 1) tangent-plane offsets; 2) Delta_mu = -(rv * plx / PM_TO_KMS) * theta per axis; 3) corrected mu = mu - Delta_mu.
+    The second effect is geometric: the local (east, north) axes rotate with position and the cluster's tangential velocity (va, vd) leaks
+    between components, scaled by tan(dec0). It needs no RV, so it is applied even when rv_cluster is not finite (radial term then 0).
+    WORKFLOW: 1) tangent-plane offsets; 2) va, vd = median k mu / plx; 3) Delta_mu_a = (plx/k) theta_x (-rv + tan(dec0) vd),
+    Delta_mu_d = (plx/k) (-rv theta_y - tan(dec0) va theta_x); 4) corrected mu = mu - Delta_mu.
     Returns (pmra_corr, pmde_corr, delta_pmra, delta_pmde)."""
     tx, ty = tangent_offsets(ra, dec)
-    d_x, d_y = -(rv_cluster * plx / PM_TO_KMS) * tx, -(rv_cluster * plx / PM_TO_KMS) * ty
+    rv = rv_cluster if np.isfinite(rv_cluster) else 0.0
+    va, vd = np.median(PM_TO_KMS * pmra / plx), np.median(PM_TO_KMS * pmde / plx)
+    tan_d0 = np.tan(np.radians(np.median(dec)))
+    d_x = (plx / PM_TO_KMS) * tx * (-rv + tan_d0 * vd)
+    d_y = (plx / PM_TO_KMS) * (-rv * ty - tan_d0 * va * tx)
     return pmra - d_x, pmde - d_y, d_x, d_y
 
 
@@ -226,7 +233,10 @@ def fit_dispersion(V, C, mixture: bool = False, x0_sigma: float | None = None) -
     out = dict(mu_x=float(r.x[0]), mu_y=float(r.x[1]), sigma=float(np.exp(r.x[2])), nll=float(r.fun), n_par=k,
                bic=float(2 * r.fun + k * np.log(n)), converged=bool(r.success))
     if mixture:
-        out.update(f_out=float(1.0 / (1.0 + np.exp(-r.x[3]))), sigma_out=float(np.exp(r.x[4])))
+        f_out, s_out = float(1.0 / (1.0 + np.exp(-r.x[3]))), float(np.exp(r.x[4]))
+        if s_out < out['sigma']:                                   # labels swapped: 'sigma' must be the narrow (cluster) component
+            out['sigma'], s_out, f_out = s_out, out['sigma'], 1.0 - f_out
+        out.update(f_out=f_out, sigma_out=s_out)
     return out
 
 
@@ -293,11 +303,12 @@ def compute_velocities(base: pd.DataFrame, eta: float = ETA_VIRIAL, plx_mode: st
         n_rv = int(ok.sum())
         if n_rv >= MIN_RV_STARS:
             rv_c = float(np.median(rv[ok]))                       # median: a few binaries with wild RVs must not drive the correction
-            pmra, pmde, _, _ = perspective_correction(ra, dec, pmra, pmde, plx, rv_c)
         else:
-            notes.append(f'only {n_rv} Gaia RVs (< {MIN_RV_STARS}): perspective correction skipped')
+            notes.append(f'only {n_rv} Gaia RVs (< {MIN_RV_STARS}): perspective correction skipped for the radial term (projection term applied)')
     elif perspective:
-        notes.append('no RV column: perspective correction skipped')
+        notes.append('no RV column: perspective correction skipped for the radial term (projection term applied)')
+    if perspective:
+        pmra, pmde, _, _ = perspective_correction(ra, dec, pmra, pmde, plx, rv_c)
 
     plx_c = float(np.median(plx))
     plx_use = plx if plx_mode == 'star' else np.full_like(plx, plx_c)
@@ -349,7 +360,7 @@ def compute_velocities(base: pd.DataFrame, eta: float = ETA_VIRIAL, plx_mode: st
                median_meas_err_kms=float(np.median(np.sqrt(0.5 * (C[:, 0, 0] + C[:, 1, 1])))))
     if mass_msun:
         r_hn = half_number_radius_pc(ra, dec, 1000.0 / plx_c)
-        out.update(r_hn_pc=r_hn, sigma_vir_kms=virial_sigma(mass_msun, r_hn * 4.0 / 3.0, eta), mass_msun=float(mass_msun), eta=eta)
+        out.update(r_hn_pc=r_hn, sigma_vir_kms=virial_sigma(mass_msun, r_hn, eta), mass_msun=float(mass_msun), eta=eta)
     return out
 
 

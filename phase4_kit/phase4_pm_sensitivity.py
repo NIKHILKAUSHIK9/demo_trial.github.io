@@ -31,6 +31,8 @@ from starnest import kinematics as K
 rows = []
 for name, path, epoch in CLUSTERS:
     m = pd.read_csv(path)
+    if 'Quality_flag' in m.columns:
+        m = m[m['Quality_flag'] != 'unvetted']             # same selection as the velocity step of the app
     variants = [('base', dict())] + [(f'infl_{f:g}', dict(pm_err_inflation=f)) for f in INFLATIONS if f != 1.0] \
         + [('ruwe', dict(pm_err_inflation_ruwe=True)), ('ruwe_x1.3', dict(pm_err_inflation_ruwe=True, pm_err_inflation=1.3)), ('floor_off', dict(pm_floor=0.0))]
     base = None

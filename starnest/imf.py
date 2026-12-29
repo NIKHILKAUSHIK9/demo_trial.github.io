@@ -243,7 +243,7 @@ def compute_imf(primary_masses, companion_masses=None, fit_min_logm: float = FIT
     ctr = edges[:-1] + w / 2
     cnt, _ = np.histogram(np.log10(masses), bins=edges)
     valid = cnt > 0
-    complete = ctr >= fit_min_logm
+    complete = edges[:-1] >= fit_min_logm - 1e-9      # the WHOLE bin must be above the completeness limit
     fit = valid & complete
     if fit.sum() < 3:
         raise ValueError(f'Only {fit.sum()} complete bins above logM={fit_min_logm}; lower the limit or add data.')

@@ -18,7 +18,7 @@ EXAMPLE config.yaml
   output_dir: starnest_output
   defaults:
     gmm:  {ruwe_max: 1.6, cutoff: 0.5}
-    cmd:  {ebv_mode: center, allow_network: true, iso_extinction: reddened}
+    cmd:  {ebv_mode: center, allow_network: true, iso_extinction: reddened, photsys: auto}
     imf:  {method: mle}
   clusters:
     - name: UPK_545
@@ -198,6 +198,7 @@ def run_cluster(client, api, c: dict, steps: list, out_root: str) -> dict:
     parsec = (meta.get('workflow') or {}).get('parsec') or {}
     warnings = list(meta.get('note') and [meta['note']] or []) + [w for k in ('binaries',) for w in ((res.get(k) or {}).get('warnings') or [])]
     warnings += list(vel.get('notes') or []) + list(dyn.get('notes') or [])
+    warnings += list(release_info.get('warnings') or [])                 # upload-time warnings (release, zero-point)
     if str(parsec.get('grid_source', '')).upper() == 'MOCK':
         warnings.insert(0, 'ISOCHRONE GRID IS A MOCK TEST GRID, NOT PARSEC: all masses / A_V / DM are invalid')
     if (imf.get('mle') or {}).get('at_bound'):
@@ -219,7 +220,7 @@ def run_cluster(client, api, c: dict, steps: list, out_root: str) -> dict:
            'Gamma': imfr.get('slope'), 'sigma_Gamma': imfr.get('slope_err'), 'MSR': msr, 'v_out': vel.get('v_out_kms'), 'sigma_1D': vel.get('sigma_1d_kms'),
            'v_out_err': vel.get('v_out_err'), 'sigma_1D_err': vel.get('sigma_1d_err'), 'MSR_N': msr_n, 'MF_kind': (res.get('imf') or {}).get('imf', {}).get('mf_kind'),
            'IMF_method': imf.get('method'), 'isochrone_source': parsec.get('source') if not parsec.get('grid_source') else f"{parsec.get('source')}:{parsec.get('grid_source')}",
-           'n_warnings': len(warnings), 'failed_steps': ','.join(errors)}
+           'photsys': meta.get('photsys'), 'n_warnings': len(warnings), 'failed_steps': ','.join(errors)}
     if WRITE_FIGURES or WRITE_REPORT:
         from . import report
         bundle = dict(name=c['name'], gmm_res=st.get('gmm_res'), analysis_df=(st.get('analysis') or {}).get('df'), iso=st.get('iso'), reddened=meta.get('plot_space') == 'reddened',

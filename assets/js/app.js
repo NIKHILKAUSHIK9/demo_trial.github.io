@@ -278,6 +278,11 @@
       }
       const headers = splitCSVLine(headerLine, delim).map(h => h.trim());
       const rows = [];
+      if (delim === ',') {                                   // multi-table exports: stop at the first '#' or all-comma line after the data starts
+        let i = all.indexOf(headerLine) + 1;
+        while (i < all.length && !/^(#|,+[ \t]*$)/.test(all[i])) i++;
+        dataLines = all.slice(all.indexOf(headerLine) + 1, i).filter(l => l.trim());
+      }
       for (const line of dataLines) {
         const vals = splitCSVLine(line, delim);
         if (vals.length < headers.length * 0.5) continue;
@@ -641,7 +646,7 @@
     }
 
     // =====================================================================
-    // BROWSER-SIDE IRSA DUST + CMD 3.8 CLIENT (no Python backend; direct fetch from this page)
+    // BROWSER-SIDE IRSA DUST + CMD 3.9 CLIENT (no Python backend; direct fetch from this page)
     // Works ONLY if the two servers answer with CORS permission (Access-Control-Allow-Origin). If they do not,
     // the browser blocks the reply and every call below ends in NetBlockedError -> shown in the workflow tracker.
     // Mirrors extinction_isochrone.py (same form fields, same parsing, same checks).
@@ -651,15 +656,19 @@
       IRSA_MIN_INTERVAL_MS: 300,
       IRSA_ROUND_DEG: 0.05,            // per_star: stars in the same 0.05 deg cell share ONE IRSA query
       IRSA_MAX_QUERIES: 150,
-      CMD_URL: 'https://stev.oapd.inaf.it/cgi-bin/cmd',      // submit CGI of the CMD form page /cgi-bin/cmd_3.8
-      CMD_VERSION: '3.8',
-      PHOTSYS: 'gaiaEDR3',             // Gaia DR3 photometry = EDR3 photometry (Vega)
+      CMD_URL: 'https://stev.oapd.inaf.it/cgi-bin/cmd_3.9',  // same as Python: where the form at /cgi-bin/cmd posts to
+      CMD_VERSION: '3.9',
+      PHOTSYSTEMS: {                   // same table as extinction_isochrone.PHOTSYSTEMS (the DR4 file has NO 'YBC_' prefix)
+        gaiaEDR3: { file: 'YBC_tab_mag_odfnew/tab_mag_gaiaEDR3.dat', echo: 'Gaia EDR3', short: 'Gaia EDR3 = DR3', label: 'Gaia EDR3 = Gaia DR3 photometry, Vega' },
+        gaiaDR4: { file: 'tab_mag_odfnew/tab_mag_gaiaDR4.dat', echo: 'Gaia DR4', short: 'Gaia DR4', label: 'Gaia DR4 photometry, Vega (DR4 passbands)' }
+      },
+      DR4_ONLY: ['tentative_parallax_bias', 'unreliable_astrometry', 'unreliable_g_photometry', 'astrometry_origin', 'ap_origin', 'radial_velocity_origin', 'extinction_origin'],
       PHOTSYS_VERSION: 'YBCnewVega',
       CMD_MIN_INTERVAL_MS: 2000,       // be gentle with the shared server
       TIMEOUT_MS: 180000,
       LOGAGE_RANGE: [6.6, 10.13], MH_RANGE: [-2.5, 0.8], AV_RANGE: [0, 20],
       ISO_MAX_LABEL: 7,                // 0 PMS, 1 MS, 2 SGB, 3 RGB, 4 core-He, 5-7 E-AGB (TP-AGB / post-AGB dropped)
-      CHECK_DG_RANGE: [0.60, 1.00],    // expected dG / A_V
+      CHECK_DG_RANGE: [0.55, 1.10],    // expected dG / A_V
       CHECK_DC_RANGE: [0.25, 0.65],    // expected d(BP-RP) / A_V
       FIT_NEAR_MAG: 0.2,
       RA_KEYS: ['RA_ICRS', 'RAJ2000', '_RAJ2000', 'ra', 'RA'], DE_KEYS: ['DE_ICRS', 'DEJ2000', '_DEJ2000', 'dec', 'DEC'],
@@ -667,9 +676,9 @@
       ISO_EXTRA: ['logAge', 'MH', 'Mini', 'label'],
       ISO_ALIASES: { Gmag: ['Gmag'], G_BPmag: ['G_BPmag', 'G_BPmag_bright', 'BPmag'], G_RPmag: ['G_RPmag', 'RPmag'], Mass: ['Mass'], logL: ['logL'], logTe: ['logTe'], logg: ['logg'] },
       CMD_BASE_PARAMS: {
-        cmd_version: '3.8', track_omegai: '0.00', track_parsec: 'parsec_CAF09_v1.2S', track_colibri: 'parsec_CAF09_v1.2S_S_LMC_08_web',
+        cmd_version: '3.9', track_omegai: '0.00', track_parsec: 'parsec_CAF09_v1.2S', track_colibri: 'parsec_CAF09_v1.2S_S_LMC_08_web',
         track_postagb: 'no', n_inTPC: '10', eta_reimers: '0.2', kind_interp: '1', kind_postagb: '-1', dust_sourceM: 'dpmod60alox40',
-        dust_sourceC: 'AMCSIC15', kind_mag: '2', kind_dust: '0', extinction_coeff: 'constant', extinction_curve: 'cardelli', kind_LPV: '3',
+        dust_sourceC: 'AMCSIC15', kind_mag: '2', kind_dust: '0', extinction_coeff: 'constant', extinction_curve: 'cardelli', kind_LPV: '4',
         imf_file: 'tab_imf/imf_kroupa_orig.dat', output_kind: '0', output_evstage: '1', lf_maginf: '-15', lf_magsup: '20',
         lf_deltamag: '0.5', sim_mtot: '1.0e4', submit_form: 'Submit'
       }
@@ -747,15 +756,24 @@
       throw new Error('Unknown E(B-V) mode: ' + mode);
     }
 
-    // ---------------- CMD 3.8 ----------------
-    function bnetCmdParams(logage, mh, av) {
+    // ---------------- CMD 3.9 ----------------
+    // Isochrone passbands for a star table; mirrors extinction_isochrone.resolve_photsys -> { key, reason, warn }
+    function bnetResolvePhotsys(requested, release, cols) {
+      const P = BNET_CFG.PHOTSYSTEMS, dr4 = release === 'DR4' || BNET_CFG.DR4_ONLY.some(c => cols.includes(c)), shifted = dr4 && cols.includes('Gmag_raw');
+      const auto = dr4 && !shifted ? 'gaiaDR4' : 'gaiaEDR3';
+      const why = shifted ? 'DR4 photometry shifted to the DR3 scale' : dr4 ? 'Gaia DR4 photometry' : release === 'DR3' ? 'Gaia DR3 photometry' : 'release unknown, DR3 assumed';
+      if (!requested || requested === 'auto') return { key: auto, reason: `auto: ${why}`, warn: null };
+      if (!P[requested]) throw new Error(`photsys must be one of auto, ${Object.keys(P).join(', ')} (got '${requested}')`);
+      return { key: requested, reason: 'chosen by the user', warn: requested === auto ? null : `The isochrone uses ${P[requested].short} passbands but the stars have ${why} (matching system: ${P[auto].short}).` };
+    }
+    function bnetCmdParams(logage, mh, av, photsys) {
       const C = BNET_CFG;
       if (!(logage >= C.LOGAGE_RANGE[0] && logage <= C.LOGAGE_RANGE[1])) throw new Error(`logAge ${logage} outside the PARSEC range ${C.LOGAGE_RANGE}`);
       if (!(mh >= C.MH_RANGE[0] && mh <= C.MH_RANGE[1])) throw new Error(`[M/H] ${mh} outside the accepted range ${C.MH_RANGE}`);
       if (!(av >= C.AV_RANGE[0] && av <= C.AV_RANGE[1])) throw new Error(`A_V ${av} outside ${C.AV_RANGE} mag`);
       return {
         ...C.CMD_BASE_PARAMS,
-        photsys_file: `YBC_tab_mag_odfnew/tab_mag_${C.PHOTSYS}.dat`, photsys_version: C.PHOTSYS_VERSION,
+        photsys_file: C.PHOTSYSTEMS[photsys].file, photsys_version: C.PHOTSYS_VERSION,
         isoc_isagelog: '1', isoc_lagelow: logage.toFixed(4), isoc_lageupp: logage.toFixed(4), isoc_dlage: '0',
         isoc_ismetlog: '1', isoc_metlow: mh.toFixed(4), isoc_metupp: mh.toFixed(4), isoc_dmet: '0',
         extinction_av: av.toFixed(4),
@@ -769,16 +787,15 @@
       if (u8[0] === 0x78 && [0x01, 0x5e, 0x9c, 0xda].includes(u8[1])) { try { return await run('deflate'); } catch (_) { /* plain text that starts with x */ } }
       return u8;
     }
-    async function bnetFetchParsecRaw(logage, mh, av) {
-      const params = bnetCmdParams(logage, mh, av);
+    async function bnetFetchParsecRaw(logage, mh, av, photsys) {
+      const params = bnetCmdParams(logage, mh, av, photsys);
       const prev = BNET.cmdChain;                                      // one request at a time + minimum spacing
       let release; BNET.cmdChain = new Promise(r => { release = r; });
       await prev;
       try {
         const wait = BNET_CFG.CMD_MIN_INTERVAL_MS - (Date.now() - BNET.cmdLast);
         if (wait > 0) await bnetSleep(wait);
-        const qs = new URLSearchParams(params).toString();
-        const r = await bnetFetch(`${BNET_CFG.CMD_URL}?${qs}`, { method: 'POST' }, 'CMD 3.8 request');   // same as ezpadova: POST with the form fields in the query string
+        const r = await bnetFetch(BNET_CFG.CMD_URL, { method: 'POST', body: new URLSearchParams(params) }, 'CMD 3.9 request');   // fields in the POST body: CMD ignores them in the URL
         if (!r.ok) throw new Error(`CMD server answered HTTP ${r.status}`);
         const page = await r.text();
         const m = page.match(/output\d+/);
@@ -789,6 +806,8 @@
         const data = await bnetInflate(await r2.arrayBuffer());
         const text = new TextDecoder('utf-8').decode(data);
         if (!text.trim()) throw new Error('CMD output file is empty');
+        const echo = text.match(/^#\s*Photometric system:\s*(.+)$/m), want = BNET_CFG.PHOTSYSTEMS[photsys].echo;
+        if (echo && !echo[1].includes(want)) throw new CmdRequestError(`CMD returned the photometric system '${echo[1].slice(0, 80)}', requested ${want}`);
         return { text, params, info: { source_url: src } };
       } finally { BNET.cmdLast = Date.now(); release(); }
     }
@@ -826,7 +845,7 @@
       const head = ['# ---- StarNest web app: PARSEC file provenance ----',
         `# retrieved_utc   : ${new Date().toISOString().replace('T', ' ').slice(0, 19)}`,
         `# service         : CMD ${BNET_CFG.CMD_VERSION}  (https://stev.oapd.inaf.it/cgi-bin/cmd_${BNET_CFG.CMD_VERSION})`,
-        `# photometric sys : Gaia EDR3 = Gaia DR3 photometry, Vega  (${params.photsys_file}, ${params.photsys_version})`,
+        `# photometric sys : ${(Object.values(BNET_CFG.PHOTSYSTEMS).find(p => p.file === params.photsys_file) || { label: '?' }).label}  (${params.photsys_file}, ${params.photsys_version})`,
         `# logAge / [M/H]  : ${params.isoc_lagelow} / ${params.isoc_metlow}`,
         `# interstellar A_V: ${params.extinction_av} mag (${params.extinction_curve}, coefficients: ${params.extinction_coeff})`,
         `# tracks          : ${params.track_parsec} + ${params.track_colibri}`,
@@ -836,11 +855,11 @@
         '# ---- original CMD output follows unchanged ----'];
       return head.join('\n') + '\n' + raw;
     }
-    async function bnetGetParsec(logage, mh, av, cacheOnly) {
-      const key = [logage.toFixed(4), mh.toFixed(4), av.toFixed(3)].join('|');
+    async function bnetGetParsec(logage, mh, av, cacheOnly, photsys) {
+      const key = [logage.toFixed(4), mh.toFixed(4), av.toFixed(3), photsys].join('|');
       if (BNET.parsec.has(key)) return BNET.parsec.get(key);
       if (cacheOnly) throw new NetworkNotAllowed('PARSEC file not cached');
-      const { text, params, info } = await bnetFetchParsecRaw(Number(logage.toFixed(4)), Number(mh.toFixed(4)), Number(av.toFixed(3)));
+      const { text, params, info } = await bnetFetchParsecRaw(Number(logage.toFixed(4)), Number(mh.toFixed(4)), Number(av.toFixed(3)), photsys);
       const iso = bnetSelectIso(bnetParseParsec(text));
       bnetValidate(iso, logage, mh);
       const out = { iso, raw: bnetProvenance(text, params, info), params, info, key };
@@ -918,14 +937,15 @@
         const kParam = params.k;
 
         // Exact apply_quality_cuts from gmm.py (NaN rows dropped)
+        const num = v => (v === '' || v === null || v === undefined) ? NaN : Number(v);   // a blank cell is missing, not 0
         const cleaned = rawRows.filter(r => {
-          const ruwe = Number(r.RUWE);
-          const epmra = Number(r.e_pmRA);
-          const epmde = Number(r.e_pmDE);
-          const plx = Number(r.Plx);
-          const eplx = Number(r.e_Plx);
-          const gofal = Number(r.gofAL);
-          const nper = Number(r.Nper);
+          const ruwe = num(r.RUWE);
+          const epmra = num(r.e_pmRA);
+          const epmde = num(r.e_pmDE);
+          const plx = num(r.Plx);
+          const eplx = num(r.e_Plx);
+          const gofal = num(r.gofAL);
+          const nper = num(r.Nper);
           return (
             Number.isFinite(ruwe) && ruwe < ruweMax &&
             Number.isFinite(epmra) && epmra < epmraMax &&
@@ -1210,20 +1230,23 @@
         wf.extinction = { E_BV_mean: eMean, E_BV_std: eStd, A_V_mean: avMean, A_G: STARNEST_AG_AV * avMean, A_BP: STARNEST_ABP_AV * avMean,
                           A_RP: STARNEST_ARP_AV * avMean, AV_PER_EBV: STARNEST_AV_PER_EBV, DM: clusterDm, d_pc: dPc };
 
-        // ---- step 4: PARSEC from CMD 3.8 (direct browser fetch); the MEAN A_V is forwarded ----
+        // ---- step 4: PARSEC from CMD 3.9 (direct browser fetch); the MEAN A_V is forwarded ----
+        const relNow = window.StarnestRelease ? window.StarnestRelease.current().release : null;
+        const phot = bnetResolvePhotsys(params.photsys, srcName === 'members_latest.csv' ? relNow : null, Object.keys(rows[0] || {}));
+        if (phot.warn) notes.push('WARNING: ' + phot.warn);
         const avSend = handling === 'reddened' ? Number(avMean.toFixed(3)) : 0.0;
         let iso0 = null, isoPlot = null, check = null, used = null;
         try {
-          const r0 = await bnetGetParsec(age, mh, 0.0, !allowNet);                    // intrinsic: shift check reference
+          const r0 = await bnetGetParsec(age, mh, 0.0, !allowNet, phot.key);                    // intrinsic: shift check reference
           iso0 = r0.iso; used = r0;
           if (handling === 'reddened' && avSend > 0.0005) {
-            used = await bnetGetParsec(age, mh, avSend, !allowNet);
+            used = await bnetGetParsec(age, mh, avSend, !allowNet, phot.key);
             check = bnetCheckShift(iso0, used.iso, avSend);
             if (check.ok === false) notes.push('WARNING: ' + check.message);
           }
           isoPlot = used.iso;
           wf.parsec = { state: 'done', rows: isoPlot.n, kb: Number((used.raw.length / 1024).toFixed(1)), logAge: age, MH: mh, A_V_sent: avSend,
-                        system: 'Gaia EDR3 = DR3 photometry (Vega)', service: 'CMD 3.8', tls_verified: true, file_url: used.info.source_url, check };
+                        system: `${BNET_CFG.PHOTSYSTEMS[phot.key].short} (Vega)`, photsys: phot.key, photsys_reason: phot.reason, service: `CMD ${BNET_CFG.CMD_VERSION}`, tls_verified: true, file_url: used.info.source_url, check };
         } catch (e) {
           if (e instanceof NetworkNotAllowed) {
             wf.parsec = { state: 'pending' };
@@ -1233,7 +1256,7 @@
             notes.push(`PARSEC download failed (${e.message || e}); isochrone not drawn.`);
           }
         }
-        const parsecName = `PARSEC_gaiaEDR3_logAge${age.toFixed(2)}_MH${(mh >= 0 ? '+' : '-') + Math.abs(mh).toFixed(2)}_AV${avSend.toFixed(3)}.dat`;
+        const parsecName = `PARSEC_${phot.key}_logAge${age.toFixed(2)}_MH${(mh >= 0 ? '+' : '-') + Math.abs(mh).toFixed(2)}_AV${avSend.toFixed(3)}.dat`;
         localStore.parsec = used && isoPlot ? { text: used.raw, name: parsecName } : null;
 
         // ---- step 5: plot + fit quality ----
@@ -1639,7 +1662,7 @@
       const py = localStore.engine === 'python';
       el.textContent = py ? 'Engine: Python backend (PARSEC + IRSA)' : 'Engine: in-browser (GMM / IMF only; IRSA + PARSEC need the Python backend)';
       el.title = py ? 'Real pipeline modules are running on localhost:8000'
-                    : 'Start backend.py (uvicorn) for PARSEC isochrones, IRSA extinction and isochrone-based masses';
+                    : 'Start the back end (python -m starnest) for PARSEC isochrones, IRSA extinction and isochrone-based masses';
       el.style.background = py ? 'rgba(34,197,94,0.16)' : 'rgba(245,158,11,0.16)';
       el.style.border = py ? '1px solid rgba(34,197,94,0.4)' : '1px solid rgba(245,158,11,0.45)';
       el.style.color = py ? '#86efac' : '#fcd34d';
@@ -2175,7 +2198,7 @@
       const comps = stats.components || [];
       box.classList.toggle('hidden', !comps.length);
       const f = (v, d = 3) => Number.isFinite(v) ? v.toFixed(d) : '-';
-      body.innerHTML = comps.map(c => `<tr class="${c.is_cluster ? 'text-green-300 font-semibold' : ''}"><td class="pr-3">${c.k}</td><td class="pr-3">${f(c.weight)}</td><td class="pr-3">${c.n_hard}</td><td class="pr-3">${c.det.toExponential(2)}</td><td class="pr-3">${f(c.pmRA, 2)} &plusmn; ${f(c.sd_pmRA, 2)}</td><td class="pr-3">${f(c.pmDE, 2)} &plusmn; ${f(c.sd_pmDE, 2)}</td><td class="pr-3">${f(c.Plx, 3)} &plusmn; ${f(c.sd_Plx, 3)}</td><td>${c.is_cluster ? '&larr; cluster' : ''}</td></tr>`).join('');
+      body.innerHTML = comps.map(c => `<tr class="${c.is_cluster ? 'text-green-300 font-semibold' : ''}"><td class="pr-3">${c.k}</td><td class="pr-3">${f(c.weight)}</td><td class="pr-3">${c.n_hard}</td><td class="pr-3">${Number.isFinite(c.det) ? c.det.toExponential(2) : '-'}</td><td class="pr-3">${f(c.pmRA, 2)} &plusmn; ${f(c.sd_pmRA, 2)}</td><td class="pr-3">${f(c.pmDE, 2)} &plusmn; ${f(c.sd_pmDE, 2)}</td><td class="pr-3">${f(c.Plx, 3)} &plusmn; ${f(c.sd_Plx, 3)}</td><td>${c.is_cluster ? '&larr; cluster' : ''}</td></tr>`).join('');
       const bic = stats.bic || {};
       const kb = document.getElementById('gmm-ktable-body');
       if (kb) kb.innerHTML = (stats.k_table || []).map(r => `<tr class="${r.k === stats.k ? 'text-green-300 font-semibold' : ''}${r.degenerate ? ' text-gray-600' : ''}"><td class="pr-3">${r.k}${r.k === stats.k ? '*' : ''}</td><td class="pr-3">${r.bic === null || r.bic === undefined ? 'n/a' : Math.round(r.bic * 10) / 10}</td><td class="pr-3">${r.members ?? '-'}</td><td class="pr-3">${r.non_members ?? '-'}</td><td class="pr-3">${r.min_comp_stars ?? '-'}</td><td>${r.degenerate ? 'collapsed component, excluded' : (r.converged === false ? 'not converged' : '')}</td></tr>`).join('');
@@ -2293,7 +2316,7 @@
       if (pa.state === 'done') {
         const chk = pa.check;
         const chkTxt = chk && chk.ok === false ? `<br><span class="text-amber-400">${escapeHTML(chk.message)}</span>` : (chk && chk.ok ? '<br>reddening check OK' : '');
-        set(4, chk && chk.ok === false ? 'warn' : 'done', `${pa.rows} points, ${pa.kb} kB<br>A_V sent ${f(pa.A_V_sent)} &middot; Gaia EDR3=DR3${pa.tls_verified === false ? '<br><span class="text-amber-400">TLS not verified</span>' : ''}${chkTxt}`);
+        set(4, chk && chk.ok === false ? 'warn' : 'done', `${pa.rows} points, ${pa.kb} kB<br>A_V sent ${f(pa.A_V_sent)} &middot; ${escapeHTML(pa.system || '')}${pa.tls_verified === false ? '<br><span class="text-amber-400">TLS not verified</span>' : ''}${chkTxt}`);
       } else if (pa.state === 'failed') set(4, 'failed', `<span class="text-red-300">${escapeHTML(String(pa.error || 'failed')).slice(0, 400)}</span>`);
       else set(4, 'pending', 'not fetched yet<br>press Apply');
       if (ft.state === 'done' && ft.median !== null && ft.median !== undefined) {
@@ -2424,6 +2447,7 @@
         metallicity: parseFloat(document.getElementById('input-metallicity').value) || 0.0,
         av: Number.isFinite(ebvInput) ? STARNEST_AV_PER_EBV * ebvInput : 0.41,
         iso_extinction: document.getElementById('input-iso-ext').value,
+        photsys: document.getElementById('input-photsys').value,
         allow_network: userClick
       };
 
@@ -3268,7 +3292,7 @@
       document.getElementById('btn-iso-types-none').addEventListener('click', () => { document.querySelectorAll('.iso-type-cb').forEach(cb => { cb.checked = false; }); renderIsoCMD(); });
 
       document.getElementById('btn-apply-extinction').addEventListener('click', () => computeCMDPlot({ user: true }));
-      document.getElementById('input-iso-ext').addEventListener('change', () => { if (getTaskFilename('isochrone')) computeCMDPlot(); });
+      ['input-iso-ext', 'input-photsys'].forEach(id => document.getElementById(id).addEventListener('change', () => { if (getTaskFilename('isochrone')) computeCMDPlot(); }));
       document.getElementById('btn-download-parsec-dat').addEventListener('click', () => {
         if (localStore.engine === 'python') apiOpen('/download-parsec');
         else if (localStore.parsec && localStore.parsec.text) {

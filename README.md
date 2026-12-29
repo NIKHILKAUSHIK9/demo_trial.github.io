@@ -47,7 +47,7 @@
 ## 2. Workflow
 
 ```
-Gaia DR3 CSV (VizieR)
+Gaia DR3 CSV (VizieR) or DR4 CSV (Gaia Archive)
    |
    v
 [1] Quality cuts -> distance window -> standardise (pmRA, pmDE, Plx) -> Gaussian Mixture Model
@@ -56,7 +56,7 @@ Gaia DR3 CSV (VizieR)
 [2] IRSA Dust: E(B-V) -> A_V -> A_G, A_BP, A_RP -> de-reddened M_G, (BP-RP)_0
    |
    v
-[3] CMD 3.8 (PARSEC, Gaia EDR3 Vega) isochrone at logAge, [M/H], A_V -> overlay + fit quality
+[3] CMD 3.9 (PARSEC) isochrone at logAge, [M/H], A_V, in the passbands of the file (DR3: Gaia EDR3, DR4: Gaia DR4) -> overlay + fit quality
    |        -> star types and masses (isochrone interpolation)
    v
 [4] Kinematics: 3-D map (distance filter / shrinkage) + residual proper-motion vectors
@@ -92,8 +92,8 @@ flags become 1/0, the `target_*` columns and the archive's `epoch` column (the t
 `/api/upload-raw` answers with `release`, `epoch` and `missing_columns`. An optional `release` form field (`auto`, `DR3`, `DR4`) or a per-cluster
 `release:` key in the batch config forces the release; a value that contradicts the columns is refused with HTTP 400.
 
-What this does **not** do yet: DR4 parallaxes are used as exported (no `tentative_parallax_bias` correction), the quality cuts are unchanged,
-and the in-browser fallback engine still expects the DR3 names. Results from DR4 files are therefore not validated; see the upgrade plan.
+The per-star parallax bias and the DR4 quality cuts are described below; the isochrone is requested in the DR4 passbands (section 3.3). DR4 results are
+still experimental: the DR3-against-DR4 validation gate did not pass (section 7).
 
 A VizieR export that holds a second table (a `#Table` block after the first) is read up to that block only.
 
@@ -103,7 +103,7 @@ Gaia gave no quality solution (RUWE missing or Nper = 0) kept but marked `Qualit
 velocity fits leave them out). Parallax: if the file has `tentative_parallax_bias`, `Plx = parallax - bias` per star (`Plx_raw` keeps the archive value); without
 that column nothing is applied and a warning is recorded. Config keys per cluster: `plx_correction: auto|bias_column|none`, and `gmm: {quality_preset: dr3}` to run a
 DR4 file with the DR3-equivalent cuts (sensitivity run). Every file is checked for truncation (row count equal to a query limit, or uneven azimuthal density):
-a truncated cone is an arbitrary subset of the sky, so re-export without a row limit. Photometric offsets between releases are reported, never applied.
+a truncated cone is an arbitrary subset of the sky, so re-export without a row limit. The photometric shift between the releases (`phot_offset: dr3_equivalent`) is off by default; when it is switched on the isochrone goes back to the EDR3 passbands.
 
 ### 3.1 Stage 1: quality cuts and GMM membership (`gmm.py`)
 
@@ -180,19 +180,30 @@ Derived columns:
 
 ### 3.3 Stage 3: PARSEC isochrone and fit (`extinction_isochrone.py`)
 
-The isochrone is requested from the CMD web service (PARSEC [10], [11]) in the Gaia EDR3 Vega system, which is the correct system for DR3 photometry (G, BP, RP are identical in EDR3 and DR3) [5].
+The isochrone is requested from the CMD 3.9 web service (PARSEC [10], [11]) in the Vega system that matches the photometry of the uploaded file.
+
+| File | `photsys` | CMD table | Why |
+|---|---|---|---|
+| Gaia DR3 | `gaiaEDR3` | `YBC_tab_mag_odfnew/tab_mag_gaiaEDR3.dat` | G, BP, RP are identical in EDR3 and DR3 [5] |
+| Gaia DR4 | `gaiaDR4` | `tab_mag_odfnew/tab_mag_gaiaDR4.dat` | DR4 passbands, added to CMD 3.9 on 17 December 2026 |
+| Gaia DR4 with `phot_offset: dr3_equivalent` | `gaiaEDR3` | as DR3 | those magnitudes were moved to the DR3 scale |
+
+`photsys: auto` (default) makes this choice; "Isochrone passbands" on the Isochrone tab, `photsys` in the `/api/compute-cmd` request or `cmd: {photsys: ...}` in a batch config overrides it, and a choice that does not match the photometry adds a warning. The system name CMD writes into its file is checked, so a table in another system is refused.
+
+**What the DR4 passbands change** (CMD 3.9 tables compared at logAge 8.0, [M/H] 0, A_V 0, on 29 December 2026): on the main sequence and in the pre-main-sequence part above 0.25 Msun, DR4 minus EDR3 is 0.000 to 0.017 mag in G, -0.006 to 0.007 in BP and -0.017 to 0.003 in RP (at most 0.007 mag in any band on the main sequence itself); differences above 0.1 mag occur only for very red TP-AGB points, which are not drawn. The shift measured between the *observed* DR4 and DR3 magnitudes of the same stars (0.018, 0.012, 0.005 mag on UPK 545) is larger than this in G and BP for most stars, so the new passbands do not remove the whole difference between the releases. The EDR3 table of CMD 3.9 is identical to that of CMD 3.8 (all 465 points), so DR3 isochrones do not change.
 
 | Parameter | Default / range | What it is | How it is used |
 |---|---|---|---|
 | `logAge` | 7.5 in the app; accepted 6.6 to 10.13 | log10 of the cluster age in years | isochrone age |
 | `[M/H]` | 0.0; sanity range -2.5 to 0.8 | Metallicity | isochrone composition |
 | `iso_extinction` | `reddened` | `reddened`: mean A_V is sent to CMD and stars are plotted as observed. `intrinsic`: A_V = 0 is sent and the stars are de-reddened | extinction is applied once |
-| `PHOTSYS`, `PHOTSYS_VERSION` | `gaiaEDR3`, `YBCnewVega` | Photometric system and bolometric-correction tables (YBC [12], Vega spectrum [13]) | magnitudes G, G_BP, G_RP |
-| `CMD_URL` | `.../cgi-bin/cmd_3.8` | CMD 3.8 CGI. The generic `/cgi-bin/cmd` now serves CMD 3.9, which this client does not use | request target |
-| `CMD_BASE_PARAMS` | form defaults | Every field of the CMD 3.8 form is sent (PARSEC v1.2S tracks, Cardelli extinction curve [9], Kroupa initial mass function file, ...) so nothing is left to server guessing | request body |
+| `photsys` (`PHOTSYSTEMS`) | `auto` | `auto`, `gaiaEDR3` or `gaiaDR4`: photometric system, see the table above | magnitudes G, G_BP, G_RP |
+| `PHOTSYS_VERSION` | `YBCnewVega` | Bolometric-correction tables (YBC [12], Vega spectrum [17]) | same for both systems |
+| `CMD_VERSION`, `CMD_URL` | `3.9`, `.../cgi-bin/cmd_3.9` | The address the form at https://stev.oapd.inaf.it/cgi-bin/cmd posts to. The versioned address is used so that a later CMD release cannot change results unnoticed | request target |
+| `CMD_BASE_PARAMS` | form defaults | Every field of the CMD 3.9 form is sent (PARSEC v1.2S tracks, Cardelli extinction curve [9], Kroupa initial mass function file, ...) so nothing is left to server guessing | request body |
 | `ISO_MAX_LABEL` | 7 | PARSEC evolutionary labels drawn (0 pre-MS, 1 MS, 2 sub-giant, 3 RGB, 4 core-He, 5 to 7 early AGB) | polyline used for the fit |
 | `FIT_NEAR_MAG` | 0.2 mag | A star "fits" when its distance to the isochrone polyline in the CMD plane is below this | fit-quality percentage |
-| `CHECK_DG_RANGE`, `CHECK_DC_RANGE` | 0.60 to 1.00; 0.25 to 0.65 | Expected shift of the reddened isochrone per unit A_V in G and in BP-RP | self-check that the server really applied A_V |
+| `CHECK_DG_RANGE`, `CHECK_DC_RANGE` | 0.55 to 1.10; 0.25 to 0.65 | Expected shift of the reddened isochrone per unit A_V in G and in BP-RP | self-check that the server really applied A_V |
 | `CMD_TIMEOUT_S`, `ISO_RETRIES`, `ISO_WAIT_S`, `CMD_MIN_INTERVAL_S` | 180 s, 4, 5 s, 2 s | Network politeness for the shared server | retry only on connection errors |
 
 **Star types and masses** (`classify_star`, `derive_columns` in `starnest/api.py`): rough labels from the de-reddened CMD, used for colours and for excluding evolved stars from the mass function.
@@ -259,9 +270,10 @@ Outputs: x, y, z, distance and `e_Plx/Plx` per star; the residual proper motion 
 
 | Service | Address | Used for | Needed when |
 |---|---|---|---|
+| Gaia Archive | https://gea.esac.esa.int/archive/ | Source of a DR4 input CSV | before the app, by you |
 | Gaia DR3 via VizieR [1], [2], [6] | https://vizier.cds.unistra.fr (catalogue `I/355/gaiadr3`) | Source of the input CSV (cone search around the cluster) | before the app, by you |
 | IRSA Dust (SFD) [7], [8] | https://irsa.ipac.caltech.edu/applications/DUST/ (`nph-dust`) | E(B-V) at the cluster position | stage 2 (internet) |
-| CMD 3.8, PARSEC isochrones [10], [11] | https://stev.oapd.inaf.it/cgi-bin/cmd_3.8 | Isochrone in Gaia EDR3 photometry | stage 3 (internet) |
+| CMD 3.9, PARSEC isochrones [10], [11] | https://stev.oapd.inaf.it/cgi-bin/cmd | Isochrone in Gaia EDR3 (= DR3) or Gaia DR4 photometry | stage 3 (internet) |
 | Streamlit Community Cloud | https://streamlit.io | Hosting of the public app | online use |
 | Front-end libraries (CDN) | Tailwind CSS (`cdn.tailwindcss.com`), Plotly.js 2.27 (`cdn.plot.ly`), GSAP 3.12 and Font Awesome 6.5 (`cdnjs.cloudflare.com`), Google Fonts (Inter) | Page style, plots, animation, icons | whenever the page loads (internet) |
 
@@ -279,7 +291,7 @@ starnest/                       Python package (pyproject.toml); no UI code, eve
   gaia_release.py                 Reads Gaia DR3 (VizieR) and DR4 (Gaia Archive) CSVs; maps them to the column names above
   extinction_isochrone.py         Stages 2-3: IRSA extinction, PARSEC isochrone, fit quality, likelihood fit
   parsec_grid.py                  Local PARSEC grid: read, bilinear interpolation, A_V shift
-  build_grid.py                   One-off download of that grid from CMD 3.8
+  build_grid.py                   One-off download of that grid from CMD 3.9 (one grid per photometric system)
   kinematics.py                   Stage 4: 3-D map, proper-motion vectors, velocities
   imf.py                          Stage 5: mass function and model comparison
   binaries.py, dynamics.py        Binary-aware masses; mass segregation, tidal radius, relaxation time, orbit
@@ -324,10 +336,11 @@ Stage 2-3 functions (`apply_extinction`, `get_parsec`, `fit_quality`) are in `st
 
 - The membership is a three-dimensional Gaussian mixture; with a wide distance window the member list can contain field stars. Always inspect the distance distribution of the members.
 - `ext SFD mean` is the total dust along the line of sight, so for a nearby cluster the extinction is an upper limit.
-- The Gaia extinction ratios (0.789, 1.002, 0.589) are fixed and independent of stellar colour.
+- The Gaia extinction ratios (0.789, 1.002, 0.589) are fixed and independent of stellar colour. CMD itself applies a temperature-dependent extinction to a reddened isochrone (A_G/A_V about 0.57 for M dwarfs and 0.98 for B stars at A_V = 1, in both systems). The drawn isochrone (`reddened`) therefore follows CMD, while star masses, the de-reddened columns and the likelihood fit use the fixed ratios: for hot stars that is an error of up to about 0.2 mag in G per magnitude of A_V.
+- The in-browser fallback engine can only fetch isochrones if the CMD server allows cross-origin reads; its replies carried no such permission on 29 December 2026, so use the Python back end for isochrones.
 - Star-type rules are heuristics. The mass-function completeness limit is measured from the fraction of stars that survive the quality cuts versus G (`COMPLETE_FRAC`); `FIT_MIN_LOGM` (-0.7) is only the fallback when no measured limit exists. That fraction counts losses to the quality cuts, not Gaia's intrinsic incompleteness (crowding, scanning law).
 - The mass function endpoint (`/compute-imf`) uses `MC_Mass` from `derive_columns`: a single-star main-sequence interpolation on the isochrone, so unresolved binaries are not modelled there and the masses depend on the age you set. The binary-aware masses and total cluster mass (`binaries.py`) are a separate endpoint and are not fed back into the mass-function slope.
-- `binaries.py` assumes a fixed synthetic binary fraction `F_BIN` = 0.5 with companions drawn from U(0, M_primary), injects no photometric errors into the synthetic cluster, and uses the assumed `F_BIN` (not the fraction measured from the observed stars) in `M_T = M_obs + M_unseen (1 + F_bin q) + M_WD`. The unseen mass is a single power law extrapolated to 0.09 Msun, so `M_T` carries a large systematic error.
+- `binaries.py` assumes a fixed synthetic binary fraction `F_BIN` = 0.5 with companions drawn from U(0, M_primary), injects no photometric errors into the synthetic cluster, and uses the assumed `F_BIN` (not the fraction measured from the observed stars) in `M_T = M_obs + M_unseen (1 + F_bin q) + M_WD`. The unseen mass is the fitted power law down to 0.5 Msun and a Kroupa slope of 1.3 from there to 0.09 Msun, so `M_T` carries a large systematic error.
 - Results depend on the Gaia zero-point (`PLX_ZP`); the default is 0.
 
 ### Gaia DR3 against DR4: Phase 6 validation (v2.2.0) did NOT pass
@@ -345,7 +358,7 @@ v2.2.0 adds a Gaia DR4 input path (`starnest/gaia_release.py`: DR4 per-star para
 
 What the failures mean, and what they do not:
 
-- **Distance.** All six distance pulls are positive: the DR3 distance is the larger one in every cluster. Shared-star tests show a common offset of about 8-9 micro-arcsec between the two releases' calibrated parallaxes, equal to the documented systematics (DR4 8.0, DR3 11.6 micro-arcsec). The gate uses sampling-only errors, so it cannot pass for a cluster whose statistical parallax error is below about 8 micro-arcsec (Haffner 14 at 0.27 mas, NGC 2910, Ruprecht 147). That is a design flaw of the gate, not evidence that either release is wrong; the limit stays as registered and a systematic floor will be pre-registered for v1.2. A per-star zero-point option exists as a secondary check only (it was declared before it was run and does not replace the gate); making it the DR3 default is deferred to v1.2 after an independent test.
+- **Distance.** All six distance pulls are positive: the DR3 distance is the larger one in every cluster. Shared-star tests show a common offset of about 8-9 micro-arcsec between the two releases' calibrated parallaxes, equal to the documented systematics (DR4 8.0, DR3 11.6 micro-arcsec). The gate uses sampling-only errors, so it cannot pass for a cluster whose statistical parallax error is below about 8 micro-arcsec (Haffner 14 at 0.27 mas, NGC 2910, Ruprecht 147). That is a design flaw of the gate, not evidence that either release is wrong; the limit stays as registered and a systematic floor will be pre-registered for a future release. A per-star zero-point option exists as a secondary check only (it was declared before it was run and does not replace the gate); making it the DR3 default is deferred to a future release after an independent test.
 - **Velocity dispersion.** sigma_1D differs mostly through member composition and DR3's roughly 3x larger proper-motion errors (Haffner 14: shared members 0.78 vs 0.65 km/s). Inflating the errors by the documented 1.05-1.3 factor does not close the gap (best case still 2.8 sigma).
 - **Low Galactic latitude (|b| < 5 deg: NGC 2910 b = -1.2, UBC 52 +1.5, Haffner 14 -2.1).** The SFD dust column is the total Galactic column; for NGC 2910 it gives A_V = 5.0 while the CMD prefers 0.75 (literature E(B-V) 0.22). Absolute masses, A_G and isochrone distances there are unreliable, and fixing E(B-V) changes the fitted slopes by 1-2 in Gamma. Treat mass-function slopes of such clusters as relative (DR3 against DR4), not absolute. The API returns `dust_warning` in this regime. The NGC 2910 DR4 isochrone-distance check fails (7.52) in the gate run, which used the SFD column.
 - **Haffner 14.** The CMD likelihood does not constrain age or A_V: BIC keeps falling to the edge of the age grid with the binary fraction pegged at 1.0. The age 8.6 is a frozen literature value; absolute Haffner 14 masses are not trustworthy. `f_bin_pegged` / `fit_valid` flag such fits.
@@ -353,6 +366,8 @@ What the failures mean, and what they do not:
 - **Other.** Melotte 111's DR3 IMF completeness limit (G = 10.5) is implausible; its IMF was compared on the common range. Ruprecht 147 was re-run with a +-60 pc distance window after the first run used a window that admitted field stars (configuration error; the first run is archived); its IMF step does not complete (one complete bin).
 
 - **Isochrone distance is bound-limited in places (exploratory [M/H] re-run, not a re-score).** Re-running the [M/H]-dependent steps with literature [M/H] values (`phase6_kit/phase6_mh_rerun.py`) left membership unchanged and moved d_iso by up to +12 pc for the nearby clusters. For NGC 2910 both releases end with A_V on the upper bound (5.0) and the DR4 d_iso jumps from 1601 to 1244 pc between [M/H] = 0 and 0.20, so the fit has more than one basin in A_V; its agreement with the parallax distance is weak evidence because the distance-modulus prior is tied to the parallax. Melotte 111 ends with A_V on the lower bound. `av_pegged` flags such fits. The pre-registered verdicts above were not changed.
+
+These runs used the EDR3 passbands of CMD 3.8 for both releases and the code before the corrections listed in `CHANGELOG.md`; they have not been repeated. `phase6_kit` keeps `photsys: gaiaEDR3` for both releases, as registered.
 
 Until a gate with pre-registered systematic floors passes, treat DR4 results as experimental and compare DR3 and DR4 outputs on the same members before drawing astrophysical conclusions.
 
@@ -385,8 +400,8 @@ The binary-aware mass method (`binaries.py`) is **inspired by** Almeida, Monteir
 | Synthetic cluster | Gaia photometric errors are added to the synthetic stars | No photometric errors are added |
 | Binary fraction in `M_T` | Measured from the observed stars | The assumed input `F_BIN` (0.5) |
 | Present-day mass function | Two-part segmented line fitted to a Sturges-binned histogram | Truncated power-law maximum likelihood above a measured completeness limit (one slope, bootstrap error); the binned fit is kept for comparison |
-| Cluster mass | Two variants (integrated mass function; detailed, with separate single / primary / secondary mass functions); flat 20 % error | One formula with a single power-law extrapolation; no separate primary / secondary mass functions; error is not propagated |
-| White-dwarf mass | Cummings et al. 2018 [21] relation for progenitors of 0.85 to 7.50 Msun | Cummings et al. 2018 [21] piecewise relation coded for 0.87 to 8.2 Msun |
+| Cluster mass | Two variants (integrated mass function; detailed, with separate single / primary / secondary mass functions); flat 20 % error | One formula; fitted power law extrapolated to 0.5 Msun, slope 1.3 below; no separate primary / secondary mass functions; error is not propagated |
+| White-dwarf mass | Cummings et al. 2018 [21] relation for progenitors of 0.85 to 7.50 Msun | Cummings et al. 2018 [21] piecewise relation (PARSEC-based set) coded for 0.87 to 8.2 Msun |
 | Mass segregation | Ratio of mean radii of stars above and below 1 Msun, plus a Kolmogorov-Smirnov test | Minimum-spanning-tree ratio Lambda_MSR (Allison et al. 2009) for the N most massive stars |
 
 Results from StarNest are therefore not expected to reproduce numbers published with the OCMass app, and should not be presented as such.
@@ -509,15 +524,15 @@ Downloads from the page are saved by your browser. The Python helpers (`save_mem
 python -m starnest.build_grid   # once, needs internet: 11 CMD requests (+3 checks), resumable with --resume
 ```
 
-Writes `data/parsec_grid.parquet`: logAge 6.6-10.1 (step 0.05) x [M/H] -0.5..+0.5 (step 0.1), A_V = 0, Gaia EDR3 (= DR3) Vega system. `get_parsec()` then blends the 4 surrounding isochrones bilinearly (per evolutionary phase, equal normalised arc length in the HR diagram) and applies A_V analytically with the A_band/A_V coefficients **measured from CMD at build time** (stored in the file). The reddening self-check is kept, but for a grid isochrone it only tests that the shift lands in the expected range: it is not independent. The build also compares the interpolation with three off-grid CMD isochrones and stores the errors in the file (`interp_check`).
+Writes `data/parsec_grid.parquet`: logAge 6.6-10.1 (step 0.05) x [M/H] -0.5..+0.5 (step 0.1), A_V = 0, Gaia EDR3 (= DR3) Vega system. For DR4 files build a second grid with `python -m starnest.build_grid --photsys gaiaDR4` (`data/parsec_grid_gaiaDR4.parquet`); a grid of one system never serves the other, and without a matching grid CMD is asked. `get_parsec()` then blends the 4 surrounding isochrones bilinearly (per evolutionary phase, equal normalised arc length in the HR diagram) and applies A_V analytically with the A_band/A_V coefficients **measured from CMD at build time** (stored in the file). These are one value per band, taken from the hot main sequence at logAge 8, whereas CMD varies them with temperature, so a reddened grid isochrone is too faint at the cool end (by up to about 0.4 mag in G per magnitude of A_V for M dwarfs): use `STARNEST_PARSEC_SOURCE=cmd` unless A_V is small. The reddening self-check is kept, but for a grid isochrone it only tests that the shift lands in the expected range: it is not independent. The build also compares the interpolation with three off-grid CMD isochrones and stores the errors in the file (`interp_check`).
 
 | Setting | Values | Effect |
 |---|---|---|
 | `STARNEST_PARSEC_SOURCE` | `auto` (default), `grid`, `cmd` | `auto`: grid if it covers (logAge, [M/H]), else CMD; `grid`: never contact CMD; `cmd`: ignore the grid |
-| `STARNEST_PARSEC_GRID` | path | grid file (default `data/parsec_grid.parquet`) |
+| `STARNEST_PARSEC_GRID` | path | `gaiaEDR3` grid file (default `data/parsec_grid.parquet`); the DR4 grid is looked for next to it with the suffix `_gaiaDR4` |
 | `STARNEST_ALLOW_MOCK_GRID` | `1` | tests only: a grid whose metadata says `source: MOCK` is refused otherwise |
 
-`.gitignore` keeps `data/` out of the repository except `data/parsec_grid.parquet`, so you can commit the finished grid (needed if the Streamlit app should not call CMD).
+`.gitignore` keeps `data/` out of the repository except the two grid files, so you can commit the finished grid (needed if the Streamlit app should not call CMD).
 
 ### 12.2 Batch runs
 
@@ -526,7 +541,7 @@ pip install -e ".[api]"
 python -m starnest run config.yaml [--out DIR] [--only NAME ...]
 ```
 
-`config.yaml` has `output_dir`, `steps`, `defaults` (one dict per step: gmm, cmd, imf, binaries, velocities, dynamics, isofit) and `clusters` (name, csv, optional per-step overrides). See `examples/config.example.yaml`. Per cluster it writes the member / extinction / isochrone / IMF / binary CSVs (`index=False`), PDF + PNG figures and `<name>_report.pdf` (one A4 page, warnings included). Per run it writes `summary.csv` (N, d, E(B-V), logAge, Gamma, sigma_Gamma, MSR, v_out, sigma_1D plus status, isochrone source, warnings) and `run_manifest.json` (parameters, package versions, SHA-256 of every input and of the grid). The CLI calls the same FastAPI app in-process, so its numbers are the web page's numbers. Exit code 0 = all ok, 1 = a cluster or step failed (others still written), 2 = config error.
+`config.yaml` has `output_dir`, `steps`, `defaults` (one dict per step: gmm, cmd, imf, binaries, velocities, dynamics, isofit) and `clusters` (name, csv, optional per-step overrides). See `examples/config.example.yaml`. Per cluster it writes the member / extinction / isochrone / IMF / binary CSVs (`index=False`), PDF + PNG figures and `<name>_report.pdf` (one A4 page, warnings included). Per run it writes `summary.csv` (N, d, E(B-V), logAge, Gamma, sigma_Gamma, MSR, v_out, sigma_1D plus status, isochrone source, isochrone passbands (`photsys`), warnings) and `run_manifest.json` (parameters, package versions, SHA-256 of every input and of the grid). The CLI calls the same FastAPI app in-process, so its numbers are the web page's numbers. Exit code 0 = all ok, 1 = a cluster or step failed (others still written), 2 = config error.
 
 ### 12.3 Tests and style
 

@@ -1,5 +1,5 @@
 """
-extinction_isochrone.py -- Stage 2: IRSA dust extinction -> PARSEC (CMD 3.8, Gaia DR3 photometry) -> isochrone fit (no UI code).
+extinction_isochrone.py -- Stage 2: IRSA dust extinction -> PARSEC (CMD 3.9, Gaia DR3 or DR4 photometry) -> isochrone fit (no UI code).
 
 TERMINOLOGY
   E(B-V)        : colour excess from the SFD dust map (IRSA, 'ext SFD mean'). A_V = AV_PER_EBV * E(B-V)  (Schlafly & Finkbeiner 2011: 2.742).
@@ -7,16 +7,18 @@ TERMINOLOGY
   DM            : distance modulus = 5*log10(d_pc) - 5.
   M_G_corr      : absolute, de-reddened G = G - DM - A_G.      bp_rp_corr : intrinsic colour (BP-RP)_0.
   M_G_obs       : absolute but NOT de-reddened G = G - DM.     bp_rp_obs  : observed BP-RP.
-  CMD 3.8       : the PARSEC web service (https://stev.oapd.inaf.it/cgi-bin/cmd_3.8). It can apply an interstellar extinction A_V to the
+  CMD 3.9       : the PARSEC web service (https://stev.oapd.inaf.it/cgi-bin/cmd, which posts to cmd_3.9). It can apply an interstellar extinction A_V to the
                   isochrone itself, so the returned magnitudes are "reddened absolute magnitudes" (M_band + A_band).
-  Gaia DR3      : DR3 photometry (G, BP, RP) IS the EDR3 photometry, so the CMD system 'Gaia EDR3' (Vega) is the correct one.
-                  NOT 'Gaia DR2' / 'gaiaDR2maiz' / 'gaiaDR2weiler': different passbands -> wrong colours.
+  photsys       : photometric system of the isochrone; it must match the PASSBANDS of the stars. 'gaiaEDR3' for DR3 files (DR3 photometry IS EDR3
+                  photometry), 'gaiaDR4' for DR4 files (CMD 3.9, passbands published with DR4). NOT 'gaiaDR2*'. 'auto' picks it from the file.
+  A_band / A_V  : CMD computes the extinction star by star (it depends on the temperature: A_G/A_V about 0.57 for M dwarfs, 0.98 for B stars),
+                  while the fixed AG_AV / ABP_AV / ARP_AV below are one value for every star.
 
 WORKFLOW (what the web app runs, in this order)
   1 filtered members CSV (GMM) ->
   2 IRSA Dust: E(B-V) per star (deduplicated by sky cell) or at the cluster centre -> mean E(B-V), mean A_V ->
   3 reference-code extinction columns (A_G, A_BP, A_RP, M_G_corr, bp_rp_corr) ->
-  4 CMD 3.8 request: logAge, [M/H], Gaia EDR3 Vega, A_V = mean A_V ('reddened' handling) or 0 ('intrinsic' handling) -> raw PARSEC file ->
+  4 CMD 3.9 request: logAge, [M/H], photsys (Gaia EDR3 or DR4, Vega), A_V = mean A_V ('reddened' handling) or 0 ('intrinsic' handling) -> raw PARSEC file ->
   5 overlay the isochrone on the stars in the SAME space (reddened isochrone <-> observed stars, or Av=0 isochrone <-> de-reddened stars)
     + fit-quality numbers.  Extinction is applied ONCE: never a reddened isochrone on de-reddened stars.
 
@@ -57,20 +59,28 @@ IRSA_MAX_QUERIES = 150         # per_star: refuse more unique cells than this (u
 IRSA_MIN_INTERVAL_S = 0.3      # pause between consecutive IRSA calls
 
 # --- extinction law used for the de-reddened columns ---
+LOGAGE_CEIL = 10.13            # upper PARSEC logAge accepted
+MAG_LIMIT = 'auto'             # likelihood fit: faint G limit of the sample ('auto' = faintest observed G when the sample is truncated, a number, or None)
+MAG_LIMIT_MARGIN = 1.0         # mag; 'auto' truncates only if the isochrone (at the prior DM, A_V) reaches this much fainter than the faintest star
+MAG_LIMIT_WIDTH = 0.1          # mag; softness of that limit
 AV_PER_EBV = 2.742             # SFD E(B-V) -> A_V (S&F 2011). Original code used 3.1 (=13% too high for SFD)
 AG_AV, ABP_AV, ARP_AV = 0.789, 1.002, 0.589   # fixed Gaia A_lambda/A_V (as in the reference code)
 USE_CLUSTER_DM = True          # True: one DM from median member parallax; False: per-star DM
 PLX_ZP = 0.0                   # parallax zero-point (mas)
 BPRP0_RANGE = (-0.8, 5.0)      # plausible intrinsic BP-RP; outside -> bprp_corr_ok = False (over-correction flag)
 
-# --- CMD 3.8 / PARSEC ---
-CMD_URL = 'https://stev.oapd.inaf.it/cgi-bin/cmd_3.8'  # the CMD 3.8 CGI (same address as its form page)
-CMD_URL_FALLBACKS = {}                                   # {primary_url: [other urls]}; the generic /cgi-bin/cmd now serves CMD 3.9, so it is NOT used
-CMD_SEND_VARIANTS = ('body', 'query')                      # 'body': form-encoded POST body (what the browser form sends); 'query': fields in the URL (what ezpadova sends). Tried in this order, only while no output link comes back
-CMD_VERSION = '3.8'
+# --- CMD 3.9 / PARSEC ---
+CMD_VERSION = '3.9'                                      # 3.9 (17 Dec 2026) added the Gaia DR4 passbands; its EDR3 isochrones equal those of 3.8
+CMD_URL = f'https://stev.oapd.inaf.it/cgi-bin/cmd_{CMD_VERSION}'   # where the form at /cgi-bin/cmd posts to; versioned, so a later CMD release cannot change results silently
+CMD_URL_FALLBACKS = {}                                   # {primary_url: [other urls]}
+CMD_SEND_VARIANTS = ('body', 'query')                      # 'body': form-encoded POST body (the one CMD 3.9 reads); 'query': fields in the URL (ignored by CMD 3.9, kept as a fallback). Tried in this order, only while no output link comes back
 PARSEC_SOURCE = os.environ.get('STARNEST_PARSEC_SOURCE', 'auto')   # 'auto' = local grid (parsec_grid.py) when it covers the request, else CMD | 'grid' = grid only | 'cmd' = CMD only
-PHOTSYS = 'gaiaEDR3'                                  # Gaia DR3 photometry = EDR3 photometry (Vega, passbands from the ESA/Gaia site)
-PHOTSYS_FILE = f'YBC_tab_mag_odfnew/tab_mag_{PHOTSYS}.dat'
+PHOTSYSTEMS = {                # key -> form value (copied from the CMD 3.9 form: the DR4 table has NO 'YBC_' prefix), text the server must echo, labels
+    'gaiaEDR3': dict(file='YBC_tab_mag_odfnew/tab_mag_gaiaEDR3.dat', echo='Gaia EDR3', short='Gaia EDR3 = DR3', label='Gaia EDR3 = Gaia DR3 photometry, Vega'),
+    'gaiaDR4': dict(file='tab_mag_odfnew/tab_mag_gaiaDR4.dat', echo='Gaia DR4', short='Gaia DR4', label='Gaia DR4 photometry, Vega (DR4 passbands)')}
+PHOTSYS_BY_RELEASE = {'DR3': 'gaiaEDR3', 'DR4': 'gaiaDR4'}   # used by photsys = 'auto'
+PHOTSYS = 'gaiaEDR3'                                  # default of the Python functions when no system is given
+PHOTSYS_FILE = PHOTSYSTEMS[PHOTSYS]['file']
 PHOTSYS_VERSION = 'YBCnewVega'                        # YBC bolometric corrections + Vega SED of Bohlin et al. 2020
 CMD_TIMEOUT_S = 180
 CMD_MIN_INTERVAL_S = 2.0       # pause between consecutive CMD requests
@@ -85,16 +95,16 @@ ISO_NAME_ALIASES = {'Gmag': ['Gmag'], 'G_BPmag': ['G_BPmag', 'G_BPmag_bright', '
                     'G_RPmag': ['G_RPmag', 'RPmag'], 'Mass': ['Mass'], 'logL': ['logL'],
                     'logTe': ['logTe'], 'logg': ['logg']}
 ISO_MAX_LABEL = 7              # PARSEC evolutionary labels drawn: 0 PMS, 1 MS, 2 SGB, 3 RGB, 4 core-He, 5-7 E-AGB (8, 9 = TP-AGB, post-AGB dropped)
-CMD_BASE_PARAMS = {            # every field of the CMD 3.8 form (defaults of the form), so nothing is left to server-side guessing
+CMD_BASE_PARAMS = {            # every field of the CMD 3.9 form (defaults of the form), so nothing is left to server-side guessing
     'cmd_version': CMD_VERSION, 'track_omegai': '0.00', 'track_parsec': 'parsec_CAF09_v1.2S',
     'track_colibri': 'parsec_CAF09_v1.2S_S_LMC_08_web', 'track_postagb': 'no', 'n_inTPC': '10', 'eta_reimers': '0.2',
     'kind_interp': '1', 'kind_postagb': '-1', 'dust_sourceM': 'dpmod60alox40', 'dust_sourceC': 'AMCSIC15',
-    'kind_mag': '2', 'kind_dust': '0', 'extinction_coeff': 'constant', 'extinction_curve': 'cardelli', 'kind_LPV': '3',
+    'kind_mag': '2', 'kind_dust': '0', 'extinction_coeff': 'constant', 'extinction_curve': 'cardelli', 'kind_LPV': '4',
     'imf_file': 'tab_imf/imf_kroupa_orig.dat', 'output_kind': '0', 'output_evstage': '1',
     'lf_maginf': '-15', 'lf_magsup': '20', 'lf_deltamag': '0.5', 'sim_mtot': '1.0e4', 'submit_form': 'Submit'}
 
 # --- reddening self-check (reddened isochrone must be shifted by roughly the Gaia extinction coefficients) ---
-CHECK_DG_RANGE = (0.60, 1.00)  # expected  dG   / A_V
+CHECK_DG_RANGE = (0.55, 1.10)  # expected  dG   / A_V
 CHECK_DC_RANGE = (0.25, 0.65)  # expected  d(BP-RP) / A_V
 FIT_NEAR_MAG = 0.2             # a star "fits" when it lies within this many mag of the isochrone in the CMD plane
 
@@ -183,6 +193,15 @@ def _irsa_ebv_value(ra: float, dec: float) -> float:
     return float(tab[EBV_KEY][0])
 
 
+def _ra_median(ra) -> float:
+    """Median right ascension (deg) that stays correct when the cluster straddles RA = 0/360."""
+    ra = np.asarray(ra, float)
+    ra = ra[np.isfinite(ra)]
+    if len(ra) and ra.max() - ra.min() > 180:
+        ra = np.where(ra < 180, ra + 360, ra)
+    return float(np.median(ra) % 360) if len(ra) else float('nan')
+
+
 def _irsa_cell(ra: float, dec: float) -> tuple:
     g = IRSA_ROUND_DEG
     return (round(round(ra / g) * g, 4), round(round(dec / g) * g, 4))
@@ -210,7 +229,7 @@ def get_ebv_info(df: pd.DataFrame, mode: str = EBV_MODE, ebv_fixed: float | None
         return np.full(n, float(ebv_fixed)), dict(n_queries=0, n_failed=0)
     ra, dec = df[COL['ra']].to_numpy(float), df[COL['dec']].to_numpy(float)
     if mode == 'center':
-        v = _irsa_cached(_irsa_cell(float(np.nanmedian(ra)), float(np.nanmedian(dec))), cache_only)
+        v = _irsa_cached(_irsa_cell(_ra_median(ra), float(np.nanmedian(dec))), cache_only)
         return np.full(n, v), dict(n_queries=1, n_failed=0)
     if mode == 'per_star':
         cells = [_irsa_cell(a, b) if np.isfinite(a) and np.isfinite(b) else None for a, b in zip(ra, dec)]
@@ -278,14 +297,41 @@ def apply_extinction(members: pd.DataFrame, mode: str = EBV_MODE, ebv_fixed: flo
     return d, meta
 
 
-# ------------------------------ step 4: CMD 3.8 -> PARSEC file ------------------------------
+# ------------------------------ step 4: CMD 3.9 -> PARSEC file ------------------------------
 _cmd_last = [0.0]
 _CMD_LOCK = threading.Lock()
 _TMP_RE = re.compile(r'output\d+')
 
 
-def build_cmd_params(logage: float, mh: float, av: float = 0.0) -> dict:
-    """Form payload for ONE isochrone (single log-age, single [M/H]) in the Gaia EDR3 (= DR3) Vega system with interstellar extinction A_V=av."""
+def _photsys(key: str | None) -> dict:
+    key = key or PHOTSYS
+    if key not in PHOTSYSTEMS:
+        raise ValueError(f'photsys must be one of {tuple(PHOTSYSTEMS)} (got {key!r})')
+    return dict(PHOTSYSTEMS[key], key=key)
+
+
+def resolve_photsys(requested: str | None, release: str | None, columns=()) -> tuple:
+    """Which isochrone passbands belong to a star table. Returns (photsys key, reason, warning or None).
+    TERMINOLOGY: requested = 'auto' / None or an explicit key; release = 'DR3' / 'DR4' as recorded at upload; columns = columns of the star table.
+    WORKFLOW: 1) DR4 if the upload says so or a DR4-only column is present (a StarNest member CSV uses the DR3 names but keeps those columns);
+    2) DR4 magnitudes that were shifted to the DR3 scale (phot_offset: a Gmag_raw column) are on the EDR3 scale -> EDR3 passbands;
+    3) an explicit choice wins, with a warning when it does not match the photometry."""
+    from .gaia_release import DR4_ONLY
+    cols = set(columns)
+    is_dr4 = release == 'DR4' or any(c in cols for c in DR4_ONLY)
+    shifted = is_dr4 and 'Gmag_raw' in cols
+    auto = PHOTSYS_BY_RELEASE['DR4' if is_dr4 and not shifted else 'DR3']
+    why = ('DR4 photometry shifted to the DR3 scale' if shifted else 'Gaia DR4 photometry' if is_dr4 else 'Gaia DR3 photometry' if release == 'DR3' else 'release unknown, DR3 assumed')
+    if requested in (None, '', 'auto'):
+        return auto, f'auto: {why}', None
+    _photsys(requested)
+    warn = None if requested == auto else (f"The isochrone uses {PHOTSYSTEMS[requested]['short']} passbands but the stars have {why} "
+                                           f"(matching system: {PHOTSYSTEMS[auto]['short']}).")
+    return requested, 'chosen by the user', warn
+
+
+def build_cmd_params(logage: float, mh: float, av: float = 0.0, photsys: str | None = None) -> dict:
+    """Form payload for ONE isochrone (single log-age, single [M/H]) in the Vega system `photsys` (None = PHOTSYS) with interstellar extinction A_V=av."""
     if not (LOGAGE_RANGE[0] <= logage <= LOGAGE_RANGE[1]):
         raise ValueError(f'logAge {logage} outside the PARSEC range {LOGAGE_RANGE}')
     if not (MH_RANGE[0] <= mh <= MH_RANGE[1]):
@@ -293,7 +339,7 @@ def build_cmd_params(logage: float, mh: float, av: float = 0.0) -> dict:
     if not (0.0 <= av <= 20.0):
         raise ValueError(f'A_V {av} outside 0..20 mag')
     kw = dict(CMD_BASE_PARAMS)
-    kw.update(photsys_file=PHOTSYS_FILE, photsys_version=PHOTSYS_VERSION,
+    kw.update(photsys_file=_photsys(photsys)['file'], photsys_version=PHOTSYS_VERSION,
               isoc_isagelog='1', isoc_lagelow=f'{logage:.4f}', isoc_lageupp=f'{logage:.4f}', isoc_dlage='0',
               isoc_ismetlog='1', isoc_metlow=f'{mh:.4f}', isoc_metupp=f'{mh:.4f}', isoc_dmet='0',
               extinction_av=f'{av:.4f}')
@@ -332,10 +378,10 @@ def _page_text(html: str) -> str:
     return re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', html)).strip()
 
 
-def fetch_parsec_raw(logage: float, mh: float, av: float = 0.0, cmd_url: str | None = None):
-    """POST one request to CMD 3.8 and download the resulting file. Returns (raw_bytes, params, info)."""
+def fetch_parsec_raw(logage: float, mh: float, av: float = 0.0, cmd_url: str | None = None, photsys: str | None = None):
+    """POST one request to CMD 3.9 and download the resulting file. Returns (raw_bytes, params, info)."""
     url = cmd_url or CMD_URL
-    params = build_cmd_params(float(logage), float(mh), float(av))
+    params = build_cmd_params(float(logage), float(mh), float(av), photsys)
 
     urls = [url] + CMD_URL_FALLBACKS.get(url, [])
 
@@ -433,12 +479,21 @@ def validate_parsec(iso: pd.DataFrame, logage: float, mh: float):
         raise CMDRequestError(f"PARSEC returned [M/H] {float(iso['MH'].median()):.3f}, requested {mh:.3f}")
 
 
+def check_photsys_echo(raw: bytes | str, photsys: str | None = None):
+    """The CMD file names its own system ('# Photometric system: Gaia DR4 (...)'). Refuse a table in another system than the requested one."""
+    text = raw.decode('utf-8', errors='replace') if isinstance(raw, (bytes, bytearray)) else raw
+    m = re.search(r'^#\s*Photometric system:\s*(.+)$', text, flags=re.M)
+    want = _photsys(photsys)['echo']
+    if m and want not in m[1]:
+        raise CMDRequestError(f"CMD returned the photometric system '{m[1].strip()[:80]}', requested {want}")
+
+
 def with_provenance(raw: bytes, params: dict, info: dict, note: str = '') -> bytes:
     """Prefix the untouched CMD file with '#' comment lines recording exactly what was requested (still parseable by parse_parsec)."""
     head = ['# ---- StarNest web app: PARSEC file provenance ----',
             f'# retrieved_utc   : {datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")}',
             f'# service         : CMD {CMD_VERSION}  (https://stev.oapd.inaf.it/cgi-bin/cmd_{CMD_VERSION})',
-            f'# photometric sys : Gaia EDR3 = Gaia DR3 photometry, Vega  ({params.get("photsys_file")}, {params.get("photsys_version")})',
+            f'# photometric sys : {next((v["label"] for v in PHOTSYSTEMS.values() if v["file"] == params.get("photsys_file")), "?")}  ({params.get("photsys_file")}, {params.get("photsys_version")})',
             f'# logAge / [M/H]  : {params.get("isoc_lagelow")} / {params.get("isoc_metlow")}',
             f'# interstellar A_V: {params.get("extinction_av")} mag ({params.get("extinction_curve")}, coefficients: {params.get("extinction_coeff")})',
             f'# tracks          : {params.get("track_parsec")} + {params.get("track_colibri")}',
@@ -455,32 +510,34 @@ def with_provenance(raw: bytes, params: dict, info: dict, note: str = '') -> byt
 _PARSEC_CACHE: dict = {}
 
 
-def get_parsec(logage: float, mh: float, av: float = 0.0, cache_only: bool = False, cmd_url: str | None = None) -> dict:
+def get_parsec(logage: float, mh: float, av: float = 0.0, cache_only: bool = False, cmd_url: str | None = None,
+               photsys: str | None = None) -> dict:
     """Cached: dict(iso (named columns), raw (bytes incl. provenance), params, info, key).
     TERMINOLOGY: local grid = A_V=0 isochrones pre-downloaded by starnest.build_grid, blended bilinearly in (logAge, [M/H]) and reddened analytically.
     WORKFLOW: 1) cache; 2) PARSEC_SOURCE in (auto, grid): serve from the local grid (no network, so cache_only requests work too);
-    3) grid missing / request outside it -> 'auto' falls back to CMD (reason kept in info['grid_note']), 'grid' raises; 4) CMD: one request per distinct (logAge, [M/H], A_V)."""
-    key = (round(float(logage), 4), round(float(mh), 4), round(float(av), 3), cmd_url or CMD_URL)
+    3) grid missing / request outside it -> 'auto' falls back to CMD (reason kept in info['grid_note']), 'grid' raises; 4) CMD: one request per distinct (logAge, [M/H], A_V, photsys)."""
+    key = (round(float(logage), 4), round(float(mh), 4), round(float(av), 3), cmd_url or CMD_URL, _photsys(photsys)['key'])
     if key in _PARSEC_CACHE:
         return _PARSEC_CACHE[key]
     grid_note = None
     if PARSEC_SOURCE in ('auto', 'grid') and cmd_url is None:
         from . import parsec_grid as PG
         try:
-            out = PG.get_parsec_from_grid(key[0], key[1], key[2], dict(AG_AV=AG_AV, ABP_AV=ABP_AV, ARP_AV=ARP_AV))
+            out = PG.get_parsec_from_grid(key[0], key[1], key[2], dict(AG_AV=AG_AV, ABP_AV=ABP_AV, ARP_AV=ARP_AV), photsys=key[4])
             out['key'] = key
             _PARSEC_CACHE[key] = out
             return out
         except PG.GridUnavailable as e:
             if PARSEC_SOURCE == 'grid':
                 raise CMDRequestError(f'PARSEC_SOURCE=grid but the local grid cannot serve this request: {e}')
-            grid_note = str(e) if PG.grid_available() else None          # no grid file at all is the normal state: say nothing
+            grid_note = str(e) if PG.grid_available(PG.grid_path_for(key[4])) else None          # no grid file at all is the normal state: say nothing
     if cache_only:
         raise NetworkNotAllowed('PARSEC file not cached')
-    raw, params, info = fetch_parsec_raw(key[0], key[1], key[2], cmd_url)
+    raw, params, info = fetch_parsec_raw(key[0], key[1], key[2], cmd_url, photsys=key[4])
+    check_photsys_echo(raw, key[4])
     iso = select_iso_columns(parse_parsec(raw))
     validate_parsec(iso, key[0], key[1])
-    info = dict(info, source='cmd', grid_note=grid_note)
+    info = dict(info, source='cmd', grid_note=grid_note, photsys=key[4])
     out = dict(iso=iso, raw=with_provenance(raw, params, info), params=params, info=info, key=key)
     _PARSEC_CACHE[key] = out
     if len(_PARSEC_CACHE) > 24:
@@ -488,9 +545,9 @@ def get_parsec(logage: float, mh: float, av: float = 0.0, cache_only: bool = Fal
     return out
 
 
-def fetch_age_grid_raw(lo: float, hi: float, dlogage: float, mh: float, av: float = 0.0) -> bytes:
+def fetch_age_grid_raw(lo: float, hi: float, dlogage: float, mh: float, av: float = 0.0, photsys: str | None = None) -> bytes:
     """ONE CMD request: every isochrone logAge lo..hi (step dlogage) at a single [M/H]. Raw table bytes (used by starnest.build_grid)."""
-    p = build_cmd_params(lo, mh, av)
+    p = build_cmd_params(lo, mh, av, photsys)
     p.update(isoc_lageupp=f'{hi + 0.1 * dlogage:.4f}', isoc_dlage=f'{dlogage:.4f}')   # +0.1 step: the server steps in floating point and can drop the last age (10.1) if asked for exactly 10.1
     n = int(round((hi - lo) / dlogage)) + 1
     if n > 400:
@@ -512,38 +569,23 @@ def fetch_age_grid_raw(lo: float, hi: float, dlogage: float, mh: float, av: floa
     return _retry(go, ISO_RETRIES, ISO_WAIT_S, 'PARSEC grid download')
 
 
-def fetch_isochrone(logage: float, mh: float) -> pd.DataFrame:
+def fetch_isochrone(logage: float, mh: float, photsys: str | None = None) -> pd.DataFrame:
     """Intrinsic (A_V=0) single-age isochrone, named columns."""
     if logage < LOGAGE_FLOOR:
         raise ValueError(f'logAge {logage} below PARSEC floor {LOGAGE_FLOOR}')
-    return get_parsec(logage, mh, 0.0)['iso']
+    return get_parsec(logage, mh, 0.0, photsys=photsys)['iso']
 
 
 def fetch_isochrone_grid(logage: float, mh: float, half_width: float = LOGAGE_HALF_WIDTH,
-                         dlogage: float = DLOGAGE) -> pd.DataFrame:
+                         dlogage: float = DLOGAGE, photsys: str | None = None) -> pd.DataFrame:
     """Grid logAge +/- half_width (lower edge clamped to LOGAGE_FLOOR): ONE request with a step."""
     lo = max(logage - half_width, LOGAGE_FLOOR)
     hi = logage + half_width
     if lo >= hi:
         raise ValueError(f'Empty age grid: {lo}..{hi}')
-    p = build_cmd_params(lo, mh, 0.0)
-    p.update(isoc_lageupp=f'{hi:.4f}', isoc_dlage=f'{dlogage:.4f}')
-    n = int(round((hi - lo) / dlogage)) + 1
-    if n > 400:
-        raise ValueError(f'Age grid of {n} isochrones is too large for the shared CMD server')
-    import requests  # noqa: F401  (clear ImportError early)
-    raw_params = p
-
-    def go():
-        with _CMD_LOCK:
-            r, _ = _http('POST', CMD_URL, params=raw_params, timeout=CMD_TIMEOUT_S, allow_redirects=True)
-            m = _TMP_RE.findall(r.text)
-            if r.status_code != 200 or not m:
-                raise CMDRequestError('CMD grid request failed: ' + _page_text(r.text)[:300])
-            r2, _ = _http('GET', '/'.join(CMD_URL.split('/')[:3]) + f'/tmp/{m[0]}.dat', timeout=CMD_TIMEOUT_S)
-            data = r2.content
-            return gzip.decompress(data) if data[:2] == b'\x1f\x8b' else data
-    return select_iso_columns(parse_parsec(_retry(go, ISO_RETRIES, ISO_WAIT_S, 'PARSEC grid download')))
+    raw = fetch_age_grid_raw(lo, hi, dlogage, mh, 0.0, photsys)       # sends the POST body: CMD ignores fields that arrive only in the URL
+    check_photsys_echo(raw, photsys)
+    return select_iso_columns(parse_parsec(raw))
 
 
 # ------------------------------ step 5: fit ------------------------------
@@ -615,7 +657,7 @@ def plot_cmd(df_ext: pd.DataFrame, iso: pd.DataFrame | None = None, title: str =
 
 
 def save_outputs(tag: str, df_ext: pd.DataFrame, iso_single: pd.DataFrame | None = None,
-                 iso_grid: pd.DataFrame | None = None, out_dir: str = OUT_DIR, parsec_raw: bytes | None = None) -> dict:
+                 iso_grid: pd.DataFrame | None = None, out_dir: str = OUT_DIR, parsec_raw: bytes | None = None, photsys: str | None = None) -> dict:
     """CSV exports, index=False (+ the raw PARSEC .dat when given)."""
     os.makedirs(out_dir, exist_ok=True)
     paths = {}
@@ -625,7 +667,7 @@ def save_outputs(tag: str, df_ext: pd.DataFrame, iso_single: pd.DataFrame | None
     if iso_grid is not None:
         p = os.path.join(out_dir, f'{tag}_grid_iso_aligned.csv'); iso_grid.to_csv(p, index=False); paths['iso_grid'] = p
     if parsec_raw is not None:
-        p = os.path.join(out_dir, f'{tag}_PARSEC_gaiaEDR3.dat'); open(p, 'wb').write(parsec_raw); paths['parsec_raw'] = p
+        p = os.path.join(out_dir, f'{tag}_PARSEC_{_photsys(photsys)["key"]}.dat'); open(p, 'wb').write(parsec_raw); paths['parsec_raw'] = p
     return paths
 
 
@@ -653,7 +695,7 @@ def get_dust_ebv(source: str, df: pd.DataFrame, d_pc: float | None = None, **kw)
             raise RuntimeError(f'bayestar needs the `dustmaps` package and its downloaded map ({e}).')
         try:
             q = BayestarQuery(version=BAYESTAR_VERSION)
-            c = SkyCoord(ra=float(np.nanmedian(df[COL['ra']])) * u.deg, dec=float(np.nanmedian(df[COL['dec']])) * u.deg,
+            c = SkyCoord(ra=_ra_median(df[COL['ra']]) * u.deg, dec=float(np.nanmedian(df[COL['dec']])) * u.deg,
                          distance=d_pc * u.pc, frame='icrs')
             v = float(q(c, mode='median')) * BAYESTAR_TO_EBV
         except Exception as e:
@@ -677,7 +719,7 @@ def dust_warning(df: pd.DataFrame, source: str | None) -> str | None:
     src = (source or '').lower()
     if src.startswith(('fixed', 'free', 'bayestar')) or COL['ra'] not in df or COL['dec'] not in df:
         return None
-    b = float(galactic_b_deg(np.nanmedian(df[COL['ra']]), np.nanmedian(df[COL['dec']])))
+    b = float(galactic_b_deg(_ra_median(df[COL['ra']]), np.nanmedian(df[COL['dec']])))
     if not np.isfinite(b) or abs(b) >= DUST_WARN_B_DEG:
         return None
     return (f'DUST WARNING: |b| = {abs(b):.1f} deg (< {DUST_WARN_B_DEG:g}). The SFD value is the total Galactic column and can be several times larger than '
@@ -715,7 +757,8 @@ def _iso_curve(iso0: pd.DataFrame, max_label: int = ISO_MAX_LABEL):
     return c, m, w / w.sum()
 
 
-def isochrone_loglike(stars: pd.DataFrame, curve, av: float, dm: float, f_bin: float, f_out: float, sig_int: float = SIG_INT) -> dict:
+def isochrone_loglike(stars: pd.DataFrame, curve, av: float, dm: float, f_bin: float, f_out: float, sig_int: float = SIG_INT,
+                      mag_limit=None) -> dict:
     """Log-likelihood of the observed CMD given an isochrone, A_V, DM and a binary / outlier mixture.
     TERMINOLOGY: x_i = (BP-RP, G)_i observed; mu_k = curve point k reddened and shifted: (c0 + (A_BP-A_RP)/A_V * A_V, M + DM + A_G);
     Sigma_i = diag(e_BP^2 + e_RP^2 + s_int^2, e_G^2 + s_int^2); f_bin = fraction of stars on the equal-mass-binary sequence (same colour,
@@ -737,7 +780,11 @@ def isochrone_loglike(stars: pd.DataFrame, curve, av: float, dm: float, f_bin: f
     def seq(shift):
         dc, dg = x[:, None] - mu_c[None, :], g[:, None] - (mu_g[None, :] - shift)
         lp = -0.5 * (dc ** 2 / sc2[:, None] + dg ** 2 / sg2[:, None]) - 0.5 * np.log(sc2 * sg2)[:, None] - np.log(2 * np.pi)
-        return np.exp(lp) @ w
+        ws = w
+        if lim is not None:                                         # selection: points fainter than the limit cannot be observed
+            ws = w / (1.0 + np.exp(np.clip((mu_g - shift - lim) / MAG_LIMIT_WIDTH, -50, 50)))
+        return np.exp(lp) @ ws / max(float(ws.sum()), 1e-300)
+    lim = mag_limit
     p_single, p_binary = seq(0.0), seq(BIN_SEQ_SHIFT)
     c_rng, g_rng = np.ptp(x) + 2 * LIK_OUTLIER_PAD, np.ptp(g) + 2 * LIK_OUTLIER_PAD
     p_out = 1.0 / (c_rng * g_rng)                                   # uniform over the (padded) observed CMD box
@@ -778,6 +825,11 @@ def fit_isochrone_likelihood(stars: pd.DataFrame, iso0: pd.DataFrame, dm_prior: 
     from scipy.optimize import minimize
     curve = _iso_curve(iso0)
     free_av = dust_source == 'free' or av_prior is None
+    lim = MAG_LIMIT
+    if lim == 'auto':                                               # decided once from the priors, so the objective stays continuous
+        faint = float(stars[COL['g']].max())
+        reach = float(curve[1].max()) + dm_prior + AG_AV * (av_prior or 0.0)
+        lim = faint if reach - faint > MAG_LIMIT_MARGIN else None
     def unpack(th):
         av, dm = th[0], th[1]
         fb = 1 / (1 + np.exp(-th[2])) if fit_binaries else 0.0
@@ -787,7 +839,7 @@ def fit_isochrone_likelihood(stars: pd.DataFrame, iso0: pd.DataFrame, dm_prior: 
         av, dm, fb, fo = unpack(th)
         if not (AV_BOUNDS[0] <= av <= AV_BOUNDS[1]) or fo > 0.5:
             return 1e12
-        ll = isochrone_loglike(stars, curve, av, dm, fb, fo)['loglike']
+        ll = isochrone_loglike(stars, curve, av, dm, fb, fo, mag_limit=lim)['loglike']
         pri = 0.5 * ((dm - dm_prior) / dm_prior_sigma) ** 2
         if not free_av:
             pri += 0.5 * ((av - av_prior) / AV_PRIOR_SIGMA) ** 2
@@ -801,7 +853,7 @@ def fit_isochrone_likelihood(stars: pd.DataFrame, iso0: pd.DataFrame, dm_prior: 
         if best is None or r.fun < best.fun:
             best = r
     av, dm, fb, fo = unpack(best.x)
-    full = isochrone_loglike(stars, curve, av, dm, fb, fo)
+    full = isochrone_loglike(stars, curve, av, dm, fb, fo, mag_limit=lim)
     k = 2 + (1 if fit_binaries else 0) + 1
     # errors on (A_V, DM) CONDITIONAL on the best-fit f_bin / f_out: the mixture fractions are often pinned at a boundary (flat direction),
     # which would make the full Hessian singular
@@ -813,7 +865,7 @@ def fit_isochrone_likelihood(stars: pd.DataFrame, iso0: pd.DataFrame, dm_prior: 
                 d_pc=float(10 ** ((dm + 5) / 5)), f_bin=float(fb), f_out=float(fo), loglike=full['loglike'], n_par=k,
                 bic=float(-2 * full['loglike'] + k * np.log(n)), n=n, converged=bool(best.success), dust_source=dust_source,
                 av_prior=av_prior, dm_prior=dm_prior, p_binary_seq=full['p_binary_seq'], p_outlier=full['p_outlier'],
-                f_bin_pegged=peg, fit_valid=peg != 'upper', av_pegged=av_peg)   # additive (av_pegged: A_V sits on its bound, so the BOUND not the CMD set A_V and d_iso; never alters the fit): 'upper' = f_bin at ~1 -> A_V / age / distance of this fit are not constrained
+                f_bin_pegged=peg, fit_valid=peg != 'upper', av_pegged=av_peg, mag_limit=lim)   # additive (av_pegged: A_V sits on its bound, so the BOUND not the CMD set A_V and d_iso; never alters the fit): 'upper' = f_bin at ~1 -> A_V / age / distance of this fit are not constrained
 
 
 def fit_isochrone_ages(stars: pd.DataFrame, isos: dict, dm_prior: float, av_prior: float | None = None,

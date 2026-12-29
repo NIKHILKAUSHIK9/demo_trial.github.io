@@ -18,6 +18,7 @@ starnest_output/
 # your own data (Gaia query results etc.) - add what you want to share explicitly
 data/*
 !data/parsec_grid.parquet
+!data/parsec_grid_gaiaDR4.parquet
 *.npy
 
 # editor / OS

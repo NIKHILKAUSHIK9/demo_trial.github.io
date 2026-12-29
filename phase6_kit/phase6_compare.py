@@ -163,7 +163,7 @@ def verdicts(pairs: pd.DataFrame, runs: pd.DataFrame) -> list[dict]:
             out.append(dict(cluster=cl, check='Gamma DR3 vs DR4 [pegged at IMF bound -> invalid]', pull=np.nan, limit=PULL_MAX, passed=None, informational=False))
         else:
             flagged = [t for t in (TAG3, TAG4) if t in g.index and (g.loc[t, 'imf_limit_source'] == 'default' or bool(g.loc[t, 'imf_lower_edge_loose']))]
-            note = f" [{'/'.join(flagged)}: IMF used the default lower limit or lower edge is loose -> Gamma is not a mass-function slope; compare with phase4_imf_gate on the common range]" if flagged else ''
+            note = f" [{'/'.join(flagged)}: IMF used the default lower limit or lower edge is loose -> Gamma is not a mass-function slope; compare with phase6_imf_gate on the common range]" if flagged else ''
             add(cl, 'Gamma DR3 vs DR4' + note, p.get('pull_Gamma', np.nan), PULL_MAX)             # verdict number unchanged: the flag is annotation, not a new pass
         for tag in (TAG3, TAG4):
             if tag in g.index and pd.notna(g.loc[tag].get('d_iso')) and pd.notna(g.loc[tag].get('d_plx')):

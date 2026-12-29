@@ -607,10 +607,19 @@
               </label>
 
               <div>
-                <label class="text-xs text-gray-400 flex items-center gap-1">Extinction in the fit <span class="tooltip-trigger" data-tooltip="Extinction must be applied ONCE. 'Redden the isochrone': the MEAN A_V from IRSA is sent to CMD 3.8, the stars are plotted as observed (BP-RP, G-DM). 'De-redden the stars': CMD gets A_V=0 and the stars are de-reddened with the per-star values (reference code). Never mix the two."><i class="fas fa-circle-question text-gray-500 text-[10px]"></i></span></label>
+                <label class="text-xs text-gray-400 flex items-center gap-1">Extinction in the fit <span class="tooltip-trigger" data-tooltip="Extinction must be applied ONCE. 'Redden the isochrone': the MEAN A_V from IRSA is sent to CMD 3.9, the stars are plotted as observed (BP-RP, G-DM). 'De-redden the stars': CMD gets A_V=0 and the stars are de-reddened with the per-star values (reference code). Never mix the two."><i class="fas fa-circle-question text-gray-500 text-[10px]"></i></span></label>
                 <select id="input-iso-ext" class="w-full bg-space-800 border border-white/[0.08] rounded-lg px-3 py-2 text-xs text-white focus:border-accent-cyan/50 focus:outline-none mt-1">
                   <option value="reddened" selected>Redden the isochrone (mean A_V sent to CMD)</option>
                   <option value="intrinsic">De-redden the stars (CMD A_V = 0)</option>
+                </select>
+              </div>
+
+              <div>
+                <label class="text-xs text-gray-400 flex items-center gap-1" for="input-photsys">Isochrone passbands <span class="tooltip-trigger" data-tooltip="The isochrone must use the same Gaia passbands as the stars. Auto: DR3 files get Gaia EDR3 (= DR3), DR4 files get Gaia DR4 (CMD 3.9). Choose one by hand only for a comparison; press Apply afterwards."><i class="fas fa-circle-question text-gray-500 text-[10px]"></i></span></label>
+                <select id="input-photsys" class="w-full bg-space-800 border border-white/[0.08] rounded-lg px-3 py-2 text-xs text-white focus:border-accent-cyan/50 focus:outline-none mt-1">
+                  <option value="auto" selected>Auto (from the Gaia release of the file)</option>
+                  <option value="gaiaEDR3">Gaia EDR3 = DR3</option>
+                  <option value="gaiaDR4">Gaia DR4</option>
                 </select>
               </div>
             </div>
@@ -619,8 +628,8 @@
               <i class="fas fa-sync-alt"></i> Apply Extinction &amp; Fetch PARSEC
             </button>
 
-            <button id="btn-download-parsec-dat" type="button" class="w-full py-2 px-2.5 bg-accent-violet/10 hover:bg-accent-violet/20 border border-accent-violet/30 rounded-lg text-[11px] font-medium text-gray-100 flex items-center justify-center gap-1.5 transition-all" title="The file exactly as CMD 3.8 returned it, with request provenance in # comment lines">
-              <i class="fas fa-download text-accent-violet"></i> PARSEC file from CMD 3.8 (.dat)
+            <button id="btn-download-parsec-dat" type="button" class="w-full py-2 px-2.5 bg-accent-violet/10 hover:bg-accent-violet/20 border border-accent-violet/30 rounded-lg text-[11px] font-medium text-gray-100 flex items-center justify-center gap-1.5 transition-all" title="The file exactly as CMD 3.9 returned it, with request provenance in # comment lines">
+              <i class="fas fa-download text-accent-violet"></i> PARSEC file from CMD 3.9 (.dat)
             </button>
             <div class="grid grid-cols-2 gap-2 pt-1">
               <button id="btn-download-ext-csv" type="button" class="py-2 px-2.5 bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.1] rounded-lg text-[11px] font-medium text-gray-200 flex items-center justify-center gap-1.5 transition-all">
@@ -643,12 +652,12 @@
 
           <div class="flex-1 space-y-4">
             <div id="iso-workflow" class="rounded-xl p-3 border border-white/[0.06] bg-white/[0.03] backdrop-blur-sm">
-              <div class="text-[10px] uppercase tracking-wider text-gray-500 mb-2">Workflow &middot; filtered CSV &rarr; IRSA dust &rarr; extinction &rarr; PARSEC (CMD 3.8, Gaia DR3) &rarr; isochrone fit</div>
+              <div class="text-[10px] uppercase tracking-wider text-gray-500 mb-2">Workflow &middot; filtered CSV &rarr; IRSA dust &rarr; extinction &rarr; PARSEC (CMD 3.9, Gaia DR3 / DR4) &rarr; isochrone fit</div>
               <div class="grid grid-cols-1 md:grid-cols-5 gap-2">
                 <div id="iso-wf-1" class="iso-wf rounded-lg p-2 border border-white/[0.06] bg-white/[0.02]"><div class="text-[10px] font-semibold text-gray-300"><span class="iso-wf-dot inline-block w-1.5 h-1.5 rounded-full bg-gray-500 mr-1"></span>1 Filtered CSV</div><div class="iso-wf-body mt-1 text-[10.5px] font-mono text-gray-400 leading-snug">-</div></div>
                 <div id="iso-wf-2" class="iso-wf rounded-lg p-2 border border-white/[0.06] bg-white/[0.02]"><div class="text-[10px] font-semibold text-gray-300"><span class="iso-wf-dot inline-block w-1.5 h-1.5 rounded-full bg-gray-500 mr-1"></span>2 IRSA dust</div><div class="iso-wf-body mt-1 text-[10.5px] font-mono text-gray-400 leading-snug">-</div></div>
                 <div id="iso-wf-3" class="iso-wf rounded-lg p-2 border border-white/[0.06] bg-white/[0.02]"><div class="text-[10px] font-semibold text-gray-300"><span class="iso-wf-dot inline-block w-1.5 h-1.5 rounded-full bg-gray-500 mr-1"></span>3 Extinction</div><div class="iso-wf-body mt-1 text-[10.5px] font-mono text-gray-400 leading-snug">-</div></div>
-                <div id="iso-wf-4" class="iso-wf rounded-lg p-2 border border-white/[0.06] bg-white/[0.02]"><div class="text-[10px] font-semibold text-gray-300"><span class="iso-wf-dot inline-block w-1.5 h-1.5 rounded-full bg-gray-500 mr-1"></span>4 PARSEC (CMD 3.8)</div><div class="iso-wf-body mt-1 text-[10.5px] font-mono text-gray-400 leading-snug">-</div></div>
+                <div id="iso-wf-4" class="iso-wf rounded-lg p-2 border border-white/[0.06] bg-white/[0.02]"><div class="text-[10px] font-semibold text-gray-300"><span class="iso-wf-dot inline-block w-1.5 h-1.5 rounded-full bg-gray-500 mr-1"></span>4 PARSEC (CMD 3.9)</div><div class="iso-wf-body mt-1 text-[10.5px] font-mono text-gray-400 leading-snug">-</div></div>
                 <div id="iso-wf-5" class="iso-wf rounded-lg p-2 border border-white/[0.06] bg-white/[0.02]"><div class="text-[10px] font-semibold text-gray-300"><span class="iso-wf-dot inline-block w-1.5 h-1.5 rounded-full bg-gray-500 mr-1"></span>5 Isochrone fit</div><div class="iso-wf-body mt-1 text-[10.5px] font-mono text-gray-400 leading-snug">-</div></div>
               </div>
             </div>
@@ -920,9 +929,9 @@
         </ul>
         <h5 class="text-[11px] uppercase tracking-widest text-gray-500 mb-2">Archival &amp; pipeline credits</h5>
         <dl class="text-xs text-gray-400 space-y-1.5 mb-6">
-          <div class="flex gap-2"><dt class="text-gray-500 w-24 shrink-0">Astrometry</dt><dd>ESA Gaia DR3 Catalogue</dd></div>
+          <div class="flex gap-2"><dt class="text-gray-500 w-24 shrink-0">Astrometry</dt><dd>ESA Gaia DR3 / DR4 Catalogues</dd></div>
           <div class="flex gap-2"><dt class="text-gray-500 w-24 shrink-0">Dust extinction</dt><dd>Caltech IRSA / SFD (Schlafly &amp; Finkbeiner 2011)</dd></div>
-          <div class="flex gap-2"><dt class="text-gray-500 w-24 shrink-0">Isochrones</dt><dd>PARSEC v1.2S via CMD 3.8</dd></div>
+          <div class="flex gap-2"><dt class="text-gray-500 w-24 shrink-0">Isochrones</dt><dd>PARSEC v1.2S via CMD 3.9</dd></div>
           <div class="flex gap-2"><dt class="text-gray-500 w-24 shrink-0">Cluster reference</dt><dd>COCD Catalogue</dd></div>
         </dl>
         <div class="flex flex-wrap gap-3 text-sm">

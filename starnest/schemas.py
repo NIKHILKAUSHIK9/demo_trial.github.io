@@ -28,6 +28,7 @@ KIN3D_MODES = ('precision', 'shrink', 'raw')            # kinematics.KIN3D_MODE
 KIN3D_FRAMES = ('galactic', 'icrs')                     # kinematics.KIN3D_FRAME
 IMF_METHODS = ('mle', 'binned')                         # imf.METHOD
 PLX_MODES = ('star', 'cluster')                         # kinematics.VEL_PLX_MODE
+PHOTSYS = ('auto', 'gaiaEDR3', 'gaiaDR4')               # /compute-cmd isochrone passbands (extinction_isochrone.PHOTSYSTEMS)
 DUST_SOURCES = ('sfd', 'bayestar', 'free')              # extinction_isochrone.DUST_SOURCE
 # =================================================================
 
@@ -69,6 +70,7 @@ class ComputeCmdReq(_Req):
     ebv_mode: Optional[Literal['center', 'fixed', 'per_star']] = None
     ebv: Optional[float] = Field(None, ge=0, le=20)
     iso_extinction: Optional[Literal['reddened', 'intrinsic']] = None
+    photsys: Optional[Literal['auto', 'gaiaEDR3', 'gaiaDR4']] = None     # None / 'auto' = passbands of the file's Gaia release
     allow_network: Optional[bool] = None
     plx_zp: Optional[float] = Field(None, ge=-1, le=1)
     use_cluster_dm: Optional[bool] = None

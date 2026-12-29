@@ -1,14 +1,15 @@
 """
 build_grid.py -- download the local PARSEC grid once, so the web app never needs CMD at run time.
 
-USAGE   python -m starnest.build_grid                                                         # real build from CMD 3.8 (needs internet; ~11 requests, resumable)
+USAGE   python -m starnest.build_grid                                                         # real build from CMD 3.9 (needs internet; ~11 requests, resumable)
         python -m starnest.build_grid --out data/parsec_grid.parquet --resume
+        python -m starnest.build_grid --photsys gaiaDR4                       # second grid for DR4 files -> data/parsec_grid_gaiaDR4.parquet
         python -m starnest.build_grid --mock --out /tmp/mock_grid.parquet     # synthetic grid for tests / CI ONLY (metadata source='MOCK', refused at run time)
 
 TERMINOLOGY
-  Node           : one isochrone at an exact (logAge, [M/H]).  Grid = all nodes at A_V = 0 in the Gaia EDR3 (= DR3) Vega system.
+  Node           : one isochrone at an exact (logAge, [M/H]).  Grid = all nodes at A_V = 0 in ONE Vega system (--photsys gaiaEDR3 or gaiaDR4).
   Reference run  : two single isochrones requested WITH extinction (A_V = REF_AV) at (REF_LOGAGE, REF_MH). Matching them to the A_V = 0 one at
-                   equal initial mass gives the per-band shift A_band / A_V that CMD applies (extinction_coeff='constant'); stored in the file.
+                   equal initial mass gives the per-band shift A_band / A_V that CMD applies (median of the main sequence; CMD's own value depends on temperature); stored in the file.
   Interp check   : an OFF-grid isochrone is requested from CMD and compared with the bilinear interpolation of the stored nodes (CMD-plane
                    distance and mass error on the main sequence); the numbers are written into the grid metadata.
 
@@ -97,6 +98,8 @@ class MockFetcher:
     """Same two calls as the real fetcher, answered analytically (no network)."""
     service = 'MOCK (analytic isochrones, not PARSEC)'
 
+    photsys = 'gaiaEDR3'
+
     def age_grid(self, lo, hi, dl, mh):
         ages = np.round(np.arange(lo, hi + dl / 2, dl), 4)
         return _as_cmd_text(pd.concat([mock_isochrone(a, mh) for a in ages], ignore_index=True))
@@ -106,14 +109,19 @@ class MockFetcher:
 
 
 class CMDFetcher:
-    """Real CMD 3.8 requests through extinction_isochrone (TLS / proxy / retry settings of that module apply)."""
+    """Real CMD 3.9 requests through extinction_isochrone (TLS / proxy / retry settings of that module apply)."""
     service = f'CMD {EXT.CMD_VERSION}'
 
+    def __init__(self, photsys: str = EXT.PHOTSYS):
+        self.photsys = photsys
+
     def age_grid(self, lo, hi, dl, mh):
-        return EXT.fetch_age_grid_raw(lo, hi, dl, mh)
+        raw = EXT.fetch_age_grid_raw(lo, hi, dl, mh, photsys=self.photsys)
+        EXT.check_photsys_echo(raw, self.photsys)
+        return raw
 
     def single(self, logage, mh, av):
-        return EXT.fetch_parsec_raw(logage, mh, av)[0]
+        return EXT.fetch_parsec_raw(logage, mh, av, photsys=self.photsys)[0]
 
 
 # ------------------------------ build steps ------------------------------
@@ -225,8 +233,9 @@ def build(fetch, out: str = OUT_PATH, cache_dir: str = CACHE_DIR, resume: bool =
     ages = np.round(np.arange(age_lo, age_hi + DLOGAGE / 2, DLOGAGE), 4)
     mhs = np.round(np.arange(mh_lo, mh_hi + DMH / 2, DMH), 4)
     df = download_nodes(fetch, ages, mhs, cache_dir, resume)
+    ps = EXT.PHOTSYSTEMS[getattr(fetch, 'photsys', EXT.PHOTSYS)]
     meta = dict(source='MOCK' if isinstance(fetch, MockFetcher) else 'CMD', service=fetch.service, cmd_version=EXT.CMD_VERSION,
-                photsys='Gaia EDR3 = Gaia DR3 photometry, Vega (YBCnewVega)', photsys_file=EXT.PHOTSYS_FILE, photsys_version=EXT.PHOTSYS_VERSION,
+                photsys=f"{ps['label']} ({EXT.PHOTSYS_VERSION})", photsys_file=ps['file'], photsys_version=EXT.PHOTSYS_VERSION,
                 tracks=f"{EXT.CMD_BASE_PARAMS['track_parsec']} + {EXT.CMD_BASE_PARAMS['track_colibri']}",
                 logAge=[float(ages[0]), float(ages[-1]), DLOGAGE], MH=[float(mhs[0]), float(mhs[-1]), DMH], av=0.0, n_rows=int(len(df)),
                 built_utc=datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'))
@@ -244,14 +253,18 @@ def build(fetch, out: str = OUT_PATH, cache_dir: str = CACHE_DIR, resume: bool =
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description='Build the local PARSEC grid (A_V = 0, Gaia EDR3 Vega).')
-    ap.add_argument('--out', default=OUT_PATH)
-    ap.add_argument('--cache-dir', default=CACHE_DIR)
+    ap = argparse.ArgumentParser(description='Build the local PARSEC grid (A_V = 0, one Gaia photometric system).')
+    ap.add_argument('--photsys', choices=tuple(EXT.PHOTSYSTEMS), default=EXT.PHOTSYS, help='gaiaEDR3 for DR3 files (default), gaiaDR4 for DR4 files')
+    ap.add_argument('--out', default=None, help='default: data/parsec_grid.parquet, or data/parsec_grid_<photsys>.parquet')
+    ap.add_argument('--cache-dir', default=None, help='default: data/_grid_cache, one folder per system')
     ap.add_argument('--resume', action='store_true', help='reuse raw per-[M/H] downloads already in the cache dir')
     ap.add_argument('--mock', action='store_true', help='synthetic grid for tests / CI (never use for science)')
     ap.add_argument('--no-check', action='store_true', help='skip the off-grid interpolation check (saves 3 CMD requests)')
     a = ap.parse_args(argv)
-    meta = build(MockFetcher() if a.mock else CMDFetcher(), a.out, a.cache_dir, a.resume, not a.no_check)
+    tail = '' if a.photsys == PG.GRID_PHOTSYS else f'_{a.photsys}'               # raw downloads of two systems must never share a cache
+    stem, ext = os.path.splitext(OUT_PATH)
+    out, cache_dir = a.out or f'{stem}{tail}{ext}', a.cache_dir or CACHE_DIR + tail
+    meta = build(MockFetcher() if a.mock else CMDFetcher(a.photsys), out, cache_dir, a.resume, not a.no_check)
     print(json.dumps({k: v for k, v in meta.items() if k != 'interp_check'}, indent=1))
     for c in meta.get('interp_check', []):
         print('interp check:', c)

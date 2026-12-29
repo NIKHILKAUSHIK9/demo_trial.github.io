@@ -25,6 +25,7 @@ Raw exports of each cluster for BOTH releases, from the SAME Colab notebook, int
 
 ## Design decisions (fixed before any Phase 6 number was seen)
 * Only the release differs between the two runs of a cluster: same sky circle, same half-width, same logAge, same [M/H].
+* Isochrone passbands: `photsys: gaiaEDR3` for BOTH releases (CMD had no DR4 passbands when the gate was registered). The app itself now uses `gaiaDR4` for DR4 files, so a `phase6/config.phase6.yaml` written before December 2026 has no `photsys` line and would run DR4 with the DR4 passbands: regenerate it with `--stage config`. A run with `photsys: auto` is a separate, exploratory comparison.
 * DR4 uses its default preset (RUWE < 1.4, Nper > 19, unreliable astrometry dropped) and the per-star `tentative_parallax_bias`. DR3 uses the DR3 preset and the global zero-point `dr3_plx_zp_mas` = -0.017 mas (a single global value; the full Lindegren et al. 2021 correction needs columns the VizieR export lacks). **For distant clusters this matters:** 0.017 mas is 8 % of the parallax of Haffner 14. The comparison prints d_plx for DR3 both with and without it.
 * Half-width: the frozen CMD-independent rule (3 robust sigma of the pass-1 member parallaxes, or 3x the median parallax error if larger; farthest edge from the literature distance; rounded up to 10 pc). Literature distance is the window centre only, never fitted.
 * [M/H] = 0.0 is an ASSUMPTION for every cluster except Haffner 14 (0.22). The clip report flags it; confirm each value.

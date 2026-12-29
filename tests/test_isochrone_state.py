@@ -35,8 +35,8 @@ class FakeParsec:
     def __init__(self):
         self.cache, self.fail_fetch, self.iso0 = {}, False, toy_iso()
 
-    def __call__(self, logage, mh, av=0.0, cache_only=False, cmd_url=None):
-        key = (round(logage, 4), round(mh, 4), round(av, 4))
+    def __call__(self, logage, mh, av=0.0, cache_only=False, cmd_url=None, photsys=None):
+        key = (round(logage, 4), round(mh, 4), round(av, 4), photsys)
         if key not in self.cache:
             if cache_only:
                 raise E.NetworkNotAllowed('PARSEC file not cached')

@@ -2,10 +2,21 @@
 
 ## 2.2.0 (2026-12)
 
+### Corrected before release (these change results against v1.0.0 and earlier 2.2.0 builds)
+- Perspective correction includes the projection (tan Dec) term; dispersion components can no longer swap labels; virial check uses the projected half-number radius once.
+- Likelihood isochrone fit models the faint magnitude limit of the sample (`MAG_LIMIT`).
+- Unseen mass flattens below 0.5 Msun (Kroupa) and no longer double counts observed stars; IFMR uses one consistent (PARSEC-based) set; relaxation time uses the 3-D velocity (`SIGMA_3D_FACTOR`).
+- Unmatched stars are not reported as binaries; white dwarf / giant masses are flagged `approx`; only bins fully above the completeness limit are fitted.
+- Parallax zero-point applied to velocities, dynamics and 3-D positions; stale results cleared when members or masses change; RA = 0/360 handled.
+- Fixed: CSV starting with `#` read as empty, NumPy 1.x crash, blank cells read as 0 in the browser engine, browser engine CMD request (address, and fields sent in the POST body), out-of-range logAge accepted.
+- Reddening self-check range widened to 0.55-1.10 in G (CMD gives 1.01 at logAge 6.8, which was reported as an error); `fetch_isochrone_grid` sends the POST body.
+- Results in README section 7 were produced BEFORE these changes and have not been re-run.
+
 Gaia DR4 input path added. **The Phase 6 DR3-against-DR4 validation gate did not pass; DR4 support is experimental.** See README section 7.
 
 ### Added
 - `starnest/gaia_release.py`: release adapter. DR4 per-star parallax bias subtracted, DR4 quality preset (RUWE < 1.4, Nper > 19, unreliable rows dropped, unvetted rows kept for membership but excluded from velocity fits), DR3 preset unchanged.
+- **CMD 3.9 and Gaia DR4 passbands.** Isochrones now come from CMD 3.9 (was 3.8). DR4 files are compared with isochrones in the DR4 passbands (`photsys: gaiaDR4`), DR3 files with EDR3 = DR3 as before; `photsys` (`auto` / `gaiaEDR3` / `gaiaDR4`) is available in the API, the batch config, the Isochrone tab and `build_grid --photsys`. The system named in the CMD reply is checked, and it is part of the file name, provenance header, `meta.photsys` and `summary.csv`. EDR3 isochrones of CMD 3.9 are identical to those of 3.8.
 - `dust_warning` field (`/api/compute-cmd` `meta`, `/api/fit-isochrone-likelihood`): SFD dust used at |b| < 5 deg.
 - `f_bin_pegged` and `fit_valid` fields in `/api/fit-isochrone-likelihood`: binary fraction at its bound.
 - `av_pegged` field in `/api/fit-isochrone-likelihood` (`lower` / `upper` / null, tolerance `AV_PEG_TOL` = 0.01 mag): the fitted A_V sits on its bound (`AV_BOUNDS` = 0..5), so the bound or the dust prior, not the CMD, set A_V and the isochrone distance. Flag only; the fit is unchanged. `phase6_compare.py` prints an informational row for it.
@@ -15,7 +26,7 @@ Gaia DR4 input path added. **The Phase 6 DR3-against-DR4 validation gate did not
 - Wider IMF slope search bounds (v1.0.0 pegged flat samples such as Haffner 14).
 
 ### Known issues
-- Phase 6 gate failed for Haffner 14, NGC 2910 and Ruprecht 147 (distance), and for velocity dispersion in four clusters; the distance gate is too strict for clusters with small statistical error (v1.2: pre-register a systematic floor).
+- Phase 6 gate failed for Haffner 14, NGC 2910 and Ruprecht 147 (distance), and for velocity dispersion in four clusters; the distance gate is too strict for clusters with small statistical error (a future release: pre-register a systematic floor).
 - Absolute masses and slopes at |b| < 5 deg depend on the dust map (see `dust_warning`).
 - UPK 545: CMD extinction disagrees with GSP-Phot (unresolved).
 - Haffner 14: CMD age and A_V unconstrained.

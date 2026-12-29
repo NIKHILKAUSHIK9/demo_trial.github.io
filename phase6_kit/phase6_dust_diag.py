@@ -112,7 +112,7 @@ def summarize(gate_out: str, diag_out: str) -> pd.DataFrame:
         ig, idg = sg.get('isofit', {}), sd.get('isofit', {})
         ebv = pd.to_numeric(g.loc[name].get('E(B-V)'), errors='coerce')
         mem = os.path.join(gate_out, name, 'members.csv')
-        d_plx = float(1000.0 / np.median(pd.read_csv(mem)['Plx'])) if os.path.exists(mem) else np.nan      # median-parallax distance, informational
+        d_plx = float(1000.0 / (np.median(pd.read_csv(mem)['Plx']) - (-0.017 if rel == 'DR3' else 0.0))) if os.path.exists(mem) else np.nan      # median-parallax distance, informational
         rows.append(dict(cluster=cl, release=rel, EBV_sfd=ebv, AV_sfd=ebv * AV_PER_EBV if np.isfinite(ebv) else np.nan,
                          AV_free=idg.get('A_V'), AV_free_err=idg.get('A_V_err'), EBV_free=idg.get('E_BV'),
                          d_iso_sfd=ig.get('d_pc'), d_iso_free=idg.get('d_pc'), d_plx_median=d_plx, converged_free=idg.get('converged')))

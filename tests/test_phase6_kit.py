@@ -299,7 +299,8 @@ def test_generated_config_runs_end_to_end_and_exposes_k(env, tmp_path):         
     P.stage_clip(cfg, str(tmp_path))
     gen = yaml.safe_load(open(P.stage_config(cfg, str(tmp_path))))
     gen['steps'] = ['gmm', 'cmd', 'imf', 'velocities']                                       # fast subset; the mock grid is covered by test_cli
-    gen['defaults']['cmd'] = dict(ebv_mode='fixed', ebv=0.15, allow_network=False)
+    assert gen['defaults']['cmd']['photsys'] == 'gaiaEDR3'                                     # the registered set-up: EDR3 passbands for both releases
+    gen['defaults']['cmd'] = dict(ebv_mode='fixed', ebv=0.15, allow_network=False, photsys='gaiaEDR3')
     gen['defaults']['velocities'] = dict(n_boot=50)
     gen['output_dir'] = str(tmp_path / 'run')
     for c in gen['clusters']:

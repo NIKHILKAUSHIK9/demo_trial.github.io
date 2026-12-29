@@ -36,7 +36,8 @@ K_SIGMA, K_ERR_FLOOR, ROUND_PC = 3.0, 3.0, 10.0          # frozen half-width rul
 MIN_COMMON_FRACTION = 0.5              # warn if the common circle is smaller than this fraction of the smaller cone
 PASS1_NAME = '__pass1'
 STEPS = ['gmm', 'cmd', 'imf', 'binaries', 'velocities', 'dynamics', 'isofit']
-RUN_DEFAULTS = dict(gmm={'cutoff': 0.5}, cmd={'ebv_mode': 'center', 'allow_network': True, 'iso_extinction': 'reddened'}, imf={'method': 'mle'},
+# photsys is pinned to gaiaEDR3 for BOTH releases: that is the set-up the gate was registered with (the app itself now uses gaiaDR4 for DR4 files)
+RUN_DEFAULTS = dict(gmm={'cutoff': 0.5}, cmd={'ebv_mode': 'center', 'allow_network': True, 'iso_extinction': 'reddened', 'photsys': 'gaiaEDR3'}, imf={'method': 'mle'},
                     binaries={'f_bin': 0.5, 'n_mc': 50}, velocities={'n_boot': 500}, dynamics={'n_random': 100, 'orbit': True}, isofit={'dust_source': 'sfd'})
 # ================================================================
 

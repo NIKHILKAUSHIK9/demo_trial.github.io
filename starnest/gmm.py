@@ -356,7 +356,12 @@ def hunt_reffert_prefill(name: str, catalog: str = HR_VIZIER_CATALOG, timeout_s:
         raise RuntimeError(f"No row for '{name}' in {catalog}.")
     row = tabs[0][0]
     names = set(tabs[0].colnames)
-    pick = lambda *cands: next((float(row[c]) for c in cands if c in names and np.isfinite(float(row[c]))), None)
+    def num(v):                                                    # masked / text cells -> NaN instead of crashing
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return float('nan')
+    pick = lambda *cands: next((num(row[c]) for c in cands if c in names and np.isfinite(num(row[c]))), None)
     out = dict(pmRA=pick('pmRA', 'pmRA_', 'pmra'), pmDE=pick('pmDE', 'pmDE_', 'pmdec'), plx=pick('plx', 'Plx', 'parallax'),
                distance_pc=pick('Dist', 'dist50', 'Dist50', 'distance'))
     out['missing'] = [k for k, v_ in out.items() if v_ is None]

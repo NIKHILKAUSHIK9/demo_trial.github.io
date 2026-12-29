@@ -158,7 +158,7 @@ def test_epsi_cut_applied_when_column_present():
 # ----------------------------- 1.1 binaries -----------------------------
 def test_ifmr_values_and_zero_outside():
     f = B.ifmr_cummings2018([0.5, 1.0, 3.0, 5.0, 9.0])
-    assert f[0] == 0 and f[4] == 0 and f[1] == pytest.approx(0.0873 + 0.476) and 0.7 < f[2] < 0.9 and f[3] == pytest.approx(0.107 * 5 + 0.471)
+    assert f[0] == 0 and f[4] == 0 and f[1] == pytest.approx(0.0873 + 0.476) and 0.7 < f[2] < 0.9 and f[3] == pytest.approx(0.0835 * 5 + 0.565)
 
 
 def test_binary_assignment_recovers_primary_mass_of_singles():
@@ -194,7 +194,8 @@ def test_cluster_mass_components_and_limits():
     assert B.unseen_mass(2.35, 300, 0.05, 3.0) == 0.0 and B.wd_mass(2.35, 300, 0.4, 3.0, m_turnoff=9.0) == 0.0
     # unseen mass of a Salpeter field with a known closed form: A [m^(2-a)/(2-a)]
     a_norm = 300 / np.exp(I._log_norm(2.35, 0.4, 3.0))
-    assert B.unseen_mass(2.35, 300, 0.4, 3.0, floor=0.09) == pytest.approx(a_norm * (0.4 ** -0.35 - 0.09 ** -0.35) / -0.35, rel=1e-2)
+    # m_min < M_BREAK: slope ALPHA_LOW = 1.3 below it, continuous at 0.4
+    assert B.unseen_mass(2.35, 300, 0.4, 3.0, floor=0.09) == pytest.approx(a_norm * 0.4 ** (1.3 - 2.35) * (0.4 ** 0.7 - 0.09 ** 0.7) / 0.7, rel=1e-2)
 
 
 # ----------------------------- 1.2 dynamics -----------------------------
@@ -217,7 +218,7 @@ def test_tidal_radius_and_relaxation_known_values():
     assert D.tidal_radius(100.0) == pytest.approx((4.30091e-3 * 100 / (2 * ab ** 2)) ** (1 / 3))
     assert D.tidal_radius(800.0) == pytest.approx(2 * D.tidal_radius(100.0))           # r_t ~ M^(1/3)
     r = D.relaxation_time(1000, 2.0, 1.0)
-    assert r['t_cross_myr'] == pytest.approx(2 * 2.0 / 1.0 * 0.9778)
+    assert r['t_cross_myr'] == pytest.approx(2 * 2.0 / (3 ** 0.5 * 1.0) * 0.9778)
     assert r['t_relax_myr'] == pytest.approx(1000 / (8 * np.log(1000)) * r['t_cross_myr'])
     with pytest.raises(ValueError):
         D.relaxation_time(1, 1, 1)
@@ -292,7 +293,7 @@ def api():
     from fastapi.testclient import TestClient
     import starnest.api as main
     iso0 = toy_iso()
-    def fake(logage, mh, av=0.0, cache_only=False, cmd_url=None):
+    def fake(logage, mh, av=0.0, cache_only=False, cmd_url=None, photsys=None):
         iso = iso0.copy(); iso['Gmag'] += E.AG_AV * av; iso['G_BPmag'] += E.ABP_AV * av; iso['G_RPmag'] += E.ARP_AV * av
         return dict(iso=iso, raw=b'#mock', params={}, info={'ssl_verified': True, 'source_url': 'mock'}, key=(logage, mh, av, 'mock'))
     mp = pytest.MonkeyPatch(); mp.setattr(E, 'get_parsec', fake)          # restored at module teardown (was a permanent override that leaked into other test files)

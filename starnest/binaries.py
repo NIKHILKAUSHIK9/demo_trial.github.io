@@ -23,6 +23,7 @@ import warnings
 
 import numpy as np
 import pandas as pd
+from scipy.integrate import trapezoid
 from scipy.spatial import cKDTree
 
 from . import imf as IMF
@@ -40,11 +41,13 @@ USE_PHOT_ERRORS = True          # when the star table has e_Gmag / e_BPmag / e_R
 PHOT_ERR_COLUMNS = ('e_Gmag', 'e_BPmag', 'e_RPmag')       # per-band magnitude errors, same order as BAND_COLUMNS
 PHOT_ERR_FLOOR = 0.01           # mag; added in quadrature to every per-band error (calibration + intrinsic scatter), so tiny S/N errors cannot make the match brittle
 MATCH_CHUNK = 100               # stars per block in the error-weighted search (memory: chunk x N_SYNTH x 3 floats)
-ISO_COLUMNS = ('Gmag', 'G_BPmag', 'G_RPmag')              # PARSEC absolute magnitudes (CMD 3.8, Gaia EDR3 Vega)
+ISO_COLUMNS = ('Gmag', 'G_BPmag', 'G_RPmag')              # PARSEC absolute magnitudes (CMD, Gaia EDR3 or DR4 Vega: same column names)
 M_UNSEEN_FLOOR = 0.09           # Msun: hydrogen-burning limit; the fitted MF is integrated down to here
+M_BREAK = 0.5                   # Msun: below this the mass function is flatter (Kroupa 2001)
+ALPHA_LOW = 1.3                 # dN/dM slope below M_BREAK
 WD_PROGENITOR_MAX = 8.2         # Msun: above this the remnant is not a WD (Cummings et al. 2018 range)
 # Cummings et al. (2018, ApJ 866, 21) piecewise-linear IFMR: (M_i_lo, M_i_hi, slope, intercept) -> M_f = slope*M_i + intercept
-IFMR_PIECES = ((0.87, 2.8, 0.0873, 0.476), (2.8, 3.65, 0.187, 0.184), (3.65, 8.2, 0.107, 0.471))
+IFMR_PIECES = ((0.87, 2.8, 0.0873, 0.476), (2.8, 3.65, 0.181, 0.210), (3.65, 8.2, 0.0835, 0.565))   # PARSEC-based set, all three pieces
 N_INTEGRATION = 2000            # points for the numerical mass integrals
 # =================================================================
 
@@ -153,6 +156,8 @@ def assign_masses(obs: pd.DataFrame, iso: pd.DataFrame, dm: float, a_g: float, a
             'match_dist': np.nanmedian(ds, 0)}, index=obs.index)
     out['q'] = out['q'].fillna(0.0)
     far = ~(out['match_dist'] <= MATCH_MAX_DIST)
+    out.loc[far, ['q', 'binary_prob']] = np.nan
+    out.loc[far, 'is_binary'] = False
     out.loc[far, ['MC_Mass', 'MC_Mass_err', 'MC_CompMass', 'MC_CompMass_err']] = np.nan   # no synthetic system resembles this star
     return out
 
@@ -172,16 +177,27 @@ def _powerlaw_norm(alpha: float, n: int, lo: float, hi: float) -> float:
     return float(n / np.exp(IMF._log_norm(alpha, lo, hi)))
 
 
+def _unseen(alpha: float, n_fit: int, m_min: float, m_max: float, floor: float) -> tuple:
+    """(mass, number) of single stars in [floor, m_min]: fitted power law down to M_BREAK, then ALPHA_LOW (continuous at the junction)."""
+    if m_min <= floor:
+        return 0.0, 0.0
+    a = _powerlaw_norm(alpha, n_fit, m_min, m_max)
+    brk = max(min(M_BREAK, m_min), floor)
+    mass = num = 0.0
+    low = min(alpha, ALPHA_LOW)                                     # never steeper below the break than the fit itself
+    for lo, hi, al, amp in ((brk, m_min, alpha, a), (floor, brk, low, a * brk ** (low - alpha))):
+        if hi > lo:
+            m = np.geomspace(lo, hi, N_INTEGRATION)
+            mass += float(trapezoid(m * amp * m ** (-al), m))
+            num += float(trapezoid(amp * m ** (-al), m))
+    return mass, num
+
+
 def unseen_mass(alpha: float, n_fit: int, m_min: float, m_max: float, floor: float = M_UNSEEN_FLOOR) -> float:
     """Mass of single stars below the completeness limit, from the fitted power law extrapolated down to `floor`.
     TERMINOLOGY: alpha = fitted index of dN/dM; n_fit = stars in [m_min, m_max] used by the fit; floor = lower integration bound.
-    WORKFLOW: 1) A from n_fit; 2) M_unseen = integral_{floor}^{m_min} m A m^-alpha dm.
-    CAVEAT: real mass functions flatten below ~0.5 Msun (Kroupa / Chabrier), so extrapolating a steeper fitted slope OVERestimates this."""
-    if m_min <= floor:
-        return 0.0
-    a = _powerlaw_norm(alpha, n_fit, m_min, m_max)
-    m = np.geomspace(floor, m_min, N_INTEGRATION)
-    return float(np.trapezoid(m * a * m ** (-alpha), m))
+    WORKFLOW: 1) A from n_fit; 2) integrate m A m^-alpha from m_min down to M_BREAK; 3) slope ALPHA_LOW from M_BREAK to floor."""
+    return _unseen(alpha, n_fit, m_min, m_max, floor)[0]
 
 
 def wd_mass(alpha: float, n_fit: int, m_min: float, m_max: float, m_turnoff: float, m_prog_max: float = WD_PROGENITOR_MAX) -> float:
@@ -191,7 +207,7 @@ def wd_mass(alpha: float, n_fit: int, m_min: float, m_max: float, m_turnoff: flo
         return 0.0
     a = _powerlaw_norm(alpha, n_fit, m_min, m_max)
     m = np.linspace(max(m_turnoff, 1e-3), m_prog_max, N_INTEGRATION)
-    return float(np.trapezoid(a * m ** (-alpha) * ifmr_cummings2018(m), m))
+    return float(trapezoid(a * m ** (-alpha) * ifmr_cummings2018(m), m))
 
 
 def cluster_mass(table: pd.DataFrame, mle: dict, m_turnoff: float, f_bin: float = F_BIN, floor: float = M_UNSEEN_FLOOR) -> dict:
@@ -204,10 +220,12 @@ def cluster_mass(table: pd.DataFrame, mle: dict, m_turnoff: float, f_bin: float 
     m1, m2 = table['MC_Mass'].fillna(0.0), table['MC_CompMass'].fillna(0.0)
     m_obs = float((m1 + m2).sum())
     q_mean = float(table.loc[table['is_binary'], 'q'].mean()) if table['is_binary'].any() else 0.0
-    m_un = unseen_mass(mle['alpha'], mle['n'], mle['m_min'], mle['m_max'], floor)
+    m_un, n_un = _unseen(mle['alpha'], mle['n'], mle['m_min'], mle['m_max'], floor)
+    seen = m1[(m1 >= floor) & (m1 < mle['m_min'])]                   # observed below m_min: already in M_obs, do not count twice
+    m_un, n_un = max(0.0, m_un - float(seen.sum())), max(0.0, n_un - len(seen))
     m_wd = wd_mass(mle['alpha'], mle['n'], mle['m_min'], mle['m_max'], m_turnoff)
     m_t = m_obs + m_un * (1.0 + f_bin * q_mean) + m_wd
-    return dict(M_T=float(m_t), M_obs=m_obs, M_unseen=m_un, M_WD=m_wd, q_mean=q_mean, f_bin=f_bin,
+    return dict(M_T=float(m_t), M_obs=m_obs, M_unseen=m_un, N_unseen=float(n_un), M_WD=m_wd, q_mean=q_mean, f_bin=f_bin,
                 n_binary=int(table['is_binary'].sum()), n_stars=int(len(table)),
                 observed_binary_fraction=float(table['is_binary'].mean()) if len(table) else float('nan'))
 

@@ -63,7 +63,7 @@ MAX_UPLOAD_MB = int(os.environ.get('STARNEST_MAX_UPLOAD_MB', 50))     # the publ
 
 def _new_state() -> dict:
     return dict(files={}, members=None, analysis=None, iso=None, parsec=None, imf_bins=None, imf_chi2=None, name='Cluster',
-                completeness=None, file_info={}, iso0=None, ext=None, gmm_diag=None, gmm_res=None, binaries=None, velocities=None, dynamics=None, isofit=None, imf_res=None, iso_stale=None)
+                completeness=None, file_info={}, iso0=None, ext=None, gmm_diag=None, gmm_res=None, binaries=None, velocities=None, dynamics=None, isofit=None, imf_res=None, iso_stale=None, release=None)
 
 
 _SESSIONS: dict = {}                                           # sid -> {'s': state dict, 't': last use}
@@ -101,8 +101,9 @@ def _stale_isochrone_message() -> str | None:
     st = STATE['iso_stale']
     if not st:
         return None
-    return (f"The isochrone masses are stale: they were assigned with logAge {st['logAge']}, [M/H] {st['mh']} but the inputs are now logAge "
-            f"{st['requested_logAge']}, [M/H] {st['requested_mh']} and that isochrone has not been fetched. Press 'Apply Extinction & Fetch PARSEC' "
+    ps = lambda k: f" ({st[k]})" if st.get('photsys') != st.get('requested_photsys') else ''       # named only when the passbands are what changed
+    return (f"The isochrone masses are stale: they were assigned with logAge {st['logAge']}, [M/H] {st['mh']}{ps('photsys')} but the inputs are now logAge "
+            f"{st['requested_logAge']}, [M/H] {st['requested_mh']}{ps('requested_photsys')} and that isochrone has not been fetched. Press 'Apply Extinction & Fetch PARSEC' "
             f"on the Isochrone tab, then run this step again.")
 
 app = FastAPI(title='StarNest backend')
@@ -200,7 +201,7 @@ def derive_columns(df: pd.DataFrame, mg_col='M_G_corr', col_col='bp_rp_corr', is
             and not (d.get('MC_Mass_src', pd.Series([''] * len(d))) == 'isochrone').any():
         d['MC_Mass'] = pd.to_numeric(d[given], errors='coerce')
         d['MC_Mass_src'] = 'user'
-        d['Mass_quality'] = 'ok'
+        d['Mass_quality'] = np.where(np.isfinite(d['MC_Mass']), 'ok', 'approx')
         return d
     mass = np.full(len(d), np.nan)
     src = np.array(['approx_ML'] * len(d), dtype=object)
@@ -216,7 +217,8 @@ def derive_columns(df: pd.DataFrame, mg_col='M_G_corr', col_col='bp_rp_corr', is
     d['MC_Mass_src'] = src
     # quality flag: 'ok' = mass read off the PARSEC main sequence; 'approx' = L(M) fallback (outside the isochrone / no isochrone),
     # which ignores age, metallicity and PMS contraction and is NOT fit for an IMF slope
-    d['Mass_quality'] = np.where(np.isin(src, MASS_QUALITY_OK), 'ok', 'approx')
+    evolved = d['Star_Type'].isin(EVOLVED_TYPES).to_numpy()            # a main-sequence mass is meaningless for WDs / giants
+    d['Mass_quality'] = np.where(np.isin(src, MASS_QUALITY_OK) & ~evolved, 'ok', 'approx')
     return d
 
 
@@ -268,7 +270,7 @@ async def upload_raw(file: UploadFile = File(...), release: str = Form('auto'), 
     `plx_correction` = auto | bias_column | none (DR4 per-star parallax bias; DR3 is never corrected).
     `phot_offset` = none | dr3_equivalent (optional DR4 -> DR3-scale photometric shift, G < 18 only; off by default)."""
     name = re.sub(r'[^A-Za-z0-9._-]', '_', os.path.basename(file.filename or 'upload.csv'))
-    raw = await file.read()
+    raw = await file.read(MAX_UPLOAD_MB * 1024 * 1024 + 1)          # never buffer more than one byte past the limit
     if len(raw) > MAX_UPLOAD_MB * 1024 * 1024:
         raise HTTPException(413, f'File larger than {MAX_UPLOAD_MB} MB.')
     try:
@@ -344,9 +346,11 @@ def run_gmm(req: RunGmmReq):
 
     members, field = enrich(res.members), res.non_members
     STATE['members'], STATE['analysis'], STATE['iso'], STATE['parsec'] = members, None, None, None
+    STATE['release'] = finfo.get('release')                                   # decides the isochrone passbands (photsys = 'auto')
     STATE['epoch'] = finfo.get('epoch')                                       # astrometric epoch of the raw file (J2016.0 / J2017.5), shown on kinematics outputs
     STATE['iso0'], STATE['ext'], STATE['iso_stale'] = None, None, None
     STATE['gmm_res'], STATE['binaries'], STATE['velocities'], STATE['dynamics'], STATE['isofit'], STATE['imf_res'] = res, None, None, None, None, None
+    STATE['imf_bins'], STATE['imf_chi2'], STATE['gmm_diag'] = None, None, None
     # measured completeness: quality-cut survivors / raw stars, both inside the same distance window (see gmm.completeness_curve)
     raw_win = GMM.distance_window(raw, _pv(p, 'distance_lit', 341.0), _pv(p, 'half_width', 195.5), zp)
     clean_win = res.working
@@ -385,9 +389,10 @@ def run_gmm(req: RunGmmReq):
 
 @app.post(API_PREFIX + '/compute-cmd')
 def compute_cmd(req: ComputeCmdReq):
-    """Workflow: members CSV -> IRSA E(B-V) (mean) -> reference-code extinction columns -> CMD 3.8 PARSEC (Gaia EDR3/DR3, A_V forwarded) -> fit.
+    """Workflow: members CSV -> IRSA E(B-V) (mean) -> reference-code extinction columns -> CMD 3.9 PARSEC (Gaia EDR3 or DR4 passbands, A_V forwarded) -> fit.
     iso_extinction='reddened' (default): the MEAN A_V is sent to CMD, stars are plotted observed (G-DM, BP-RP) -> extinction applied once, in the isochrone.
     iso_extinction='intrinsic': CMD gets A_V=0 and the stars are de-reddened (reference code) -> extinction applied once, in the stars.
+    photsys='auto' (default): isochrone passbands follow the release of the file (DR3 -> gaiaEDR3, DR4 -> gaiaDR4); see EXT.resolve_photsys.
     allow_network=False (automatic refreshes): only cached IRSA / PARSEC values are used, nothing is requested from the shared servers."""
     p = req.model_dump(exclude_unset=True)
     members = get_rows(p['members_filename'])
@@ -399,10 +404,16 @@ def compute_cmd(req: ComputeCmdReq):
         raise HTTPException(400, f"iso_extinction must be 'reddened' or 'intrinsic', got {handling!r}")
     if age < EXT.LOGAGE_FLOOR:
         raise HTTPException(400, f'logAge {age} below PARSEC floor {EXT.LOGAGE_FLOOR}')
+    if age > EXT.LOGAGE_CEIL:
+        raise HTTPException(400, f'logAge {age} above PARSEC ceiling {EXT.LOGAGE_CEIL}')
     if mode == 'fixed' and p.get('ebv') is None:
         raise HTTPException(400, "mode='fixed' requires ebv_fixed")
     wf = dict(n_members=len(members), irsa=dict(), extinction=dict(), parsec=dict(), fit=dict())
     notes = []
+    src_release = STATE['release'] if p['members_filename'] == MEMBERS_NAME else (STATE['file_info'].get(p['members_filename']) or {}).get('release')
+    photsys, photsys_why, photsys_warn = EXT.resolve_photsys(p.get('photsys'), src_release, members.columns)
+    if photsys_warn:
+        notes.append('WARNING: ' + photsys_warn)
     kw = dict(plx_zp=p.get('plx_zp') or 0.0, use_cluster_dm=p.get('use_cluster_dm') is not False)
     try:
         try:
@@ -428,17 +439,17 @@ def compute_cmd(req: ComputeCmdReq):
     iso0 = iso_plot = raw_used = None
     check = None
     try:
-        r0 = EXT.get_parsec(round(age, 4), round(mh, 4), 0.0, cache_only=not allow_net)             # intrinsic: masses, de-reddened plane, shift check
+        r0 = EXT.get_parsec(round(age, 4), round(mh, 4), 0.0, cache_only=not allow_net, photsys=photsys)             # intrinsic: masses, de-reddened plane, shift check
         iso0 = r0['iso']
         rU = r0
         if handling == 'reddened' and av_send > 0.0005:
-            rU = EXT.get_parsec(round(age, 4), round(mh, 4), av_send, cache_only=not allow_net)
+            rU = EXT.get_parsec(round(age, 4), round(mh, 4), av_send, cache_only=not allow_net, photsys=photsys)
             check = EXT.check_reddening_shift(iso0, rU['iso'], av_send)
             if check['ok'] is False:
                 notes.append('WARNING: ' + check['message'])
         iso_plot, raw_used = rU['iso'], rU['raw']
         wf['parsec'] = dict(state='done', rows=int(len(iso_plot)), kb=round(len(raw_used) / 1024, 1), logAge=age, MH=mh, A_V_sent=av_send,
-                            system='Gaia EDR3 = DR3 photometry (Vega)', service=rU['info'].get('service', 'CMD 3.8'), tls_verified=bool(rU['info'].get('ssl_verified')),
+                            system=EXT.PHOTSYSTEMS[photsys]['short'] + ' (Vega)', photsys=photsys, photsys_reason=photsys_why, service=rU['info'].get('service', f'CMD {EXT.CMD_VERSION}'), tls_verified=bool(rU['info'].get('ssl_verified')),
                             file_url=rU['info'].get('source_url'), check=check, source=rU['info'].get('source', 'cmd'),
                             interpolated=rU['info'].get('interpolated'), grid_source=rU['info'].get('grid_source'))
         if rU['info'].get('grid_note'):
@@ -460,17 +471,29 @@ def compute_cmd(req: ComputeCmdReq):
     keep_prior = (iso0 is None and prior is not None and prior['src'] == p['members_filename'] and prior_ext is not None
                   and 'MC_Mass_src' in prior['df'] and bool((prior['df']['MC_Mass_src'] == 'isochrone').any()))
     if keep_prior:
-        STATE['iso_stale'] = dict(logAge=prior_ext.get('logAge'), mh=prior_ext.get('MH'), requested_logAge=age, requested_mh=mh)
-        notes.append(f"Isochrone for logAge {age}, [M/H] {mh} is not fetched: the mass table from logAge {prior_ext.get('logAge')} is kept but marked stale. "
+        STATE['iso_stale'] = dict(logAge=prior_ext.get('logAge'), mh=prior_ext.get('MH'), requested_logAge=age, requested_mh=mh,
+                                  photsys=prior_ext.get('photsys'), requested_photsys=photsys)
+        notes.append(f"Isochrone for logAge {age}, [M/H] {mh} ({photsys}) is not fetched: the mass table from logAge {prior_ext.get('logAge')} is kept but marked stale. "
                      "Press \"Apply Extinction & Fetch PARSEC\" to refresh it.")
     else:
         STATE['iso_stale'] = None
         STATE['iso'] = iso_plot
-        STATE['parsec'] = dict(raw=raw_used, name=f'PARSEC_gaiaEDR3_logAge{age:.2f}_MH{mh:+.2f}_AV{av_send:.3f}.dat') if raw_used else None
+        STATE['parsec'] = dict(raw=raw_used, name=f'PARSEC_{photsys}_logAge{age:.2f}_MH{mh:+.2f}_AV{av_send:.3f}.dat') if raw_used else None
+        prev, prev_ext = STATE['analysis'], STATE['ext'] or {}
+        same = (prev is not None and prev_ext.get('photsys') == photsys and prev['src'] == p['members_filename'] and prev_ext.get('DM') == meta['DM']
+                and prev_ext.get('A_V') == av_mean and 'MC_Mass' in prev['df'] and 'MC_Mass' in d
+                and np.array_equal(prev['df']['MC_Mass'].to_numpy(float), d['MC_Mass'].to_numpy(float), equal_nan=True))
+        if same:                                                  # identical refresh: keep downstream results and companion columns
+            for c in ('MC_CompMass', 'MC_Mass_binary', 'is_binary', 'q'):
+                if c in prev['df']:
+                    d[c] = prev['df'][c].to_numpy()
+        else:                                                     # masses / distance changed: everything derived from them is stale
+            for k in ('binaries', 'velocities', 'dynamics', 'isofit', 'imf_res', 'imf_bins', 'imf_chi2'):
+                STATE[k] = None
         STATE['analysis'] = dict(src=p['members_filename'], df=d)
         STATE['iso0'] = iso0                                # intrinsic (A_V=0) isochrone: G_lim -> mass conversion in /compute-imf
-        STATE['ext'] = dict(DM=meta['DM'], A_G=EXT.AG_AV * av_mean, A_BP=EXT.ABP_AV * av_mean, A_RP=EXT.ARP_AV * av_mean, A_V=av_mean,
-                            E_BV=meta['E_BV_mean'], d_pc=meta['d_pc'], logAge=age, MH=mh)
+        STATE['ext'] = dict(plx_zp=float(p.get('plx_zp') or 0.0), ebv_mode=meta['mode'], DM=meta['DM'], A_G=EXT.AG_AV * av_mean, A_BP=EXT.ABP_AV * av_mean, A_RP=EXT.ARP_AV * av_mean, A_V=av_mean,
+                            E_BV=meta['E_BV_mean'], d_pc=meta['d_pc'], logAge=age, MH=mh, photsys=photsys)
 
     reddened = handling == 'reddened'
     cx, my = ('bp_rp_obs', 'M_G_obs') if reddened else ('bp_rp_corr', 'M_G_corr')
@@ -487,7 +510,7 @@ def compute_cmd(req: ComputeCmdReq):
     meta['dust_warning'] = EXT.dust_warning(members, meta.get('mode'))     # additive; None when E(B-V) is typed or |b| >= EXT.DUST_WARN_B_DEG
     if meta['dust_warning']:
         notes.append(meta['dust_warning'])
-    meta.update(engine='python', note=' '.join(notes), workflow=wf, plot_space='reddened' if reddened else 'intrinsic', A_V_sent=av_send)
+    meta.update(engine='python', photsys=photsys, photsys_reason=photsys_why, note=' '.join(notes), workflow=wf, plot_space='reddened' if reddened else 'intrinsic', A_V_sent=av_send)
     out = dict(empirical=dict(color=d[cx].tolist(), mag=d[my].tolist(), star_type=d['Star_Type'].tolist(),
                               bprp_corr_ok=d['bprp_corr_ok'].tolist()),
                isochrone=isochrone, meta=meta, classification_counts=d['Star_Type'].value_counts().to_dict(),
@@ -499,7 +522,7 @@ def compute_cmd(req: ComputeCmdReq):
 def compute_kinematics(req: KinematicsReq):
     """3-D map + PM vectors: the maths lives in kinematics.py (this route only reads the request and shapes the reply)."""
     p = req.model_dump(exclude_unset=True)
-    base = analysis_rows(p['filename'])
+    base = _zp_frame(analysis_rows(p['filename']))
     try:
         res = KIN.compute_kinematics(base, mode=p.get('kin3d_mode') or KIN.KIN3D_MODE,
                                      max_frac=float(p.get('kin3d_max_frac') or KIN.KIN3D_MAX_FRAC),
@@ -556,6 +579,10 @@ def compute_imf(req: ImfReq):
     d = d_all[~d_all['Star_Type'].isin(EVOLVED_TYPES)] if 'Star_Type' in d_all else d_all
     n_excl = len(d_all) - len(d)
     lo, hi = float(p.get('mass_min') or IMF.M_MIN_FLOOR), float(p.get('mass_max') or IMF.M_MAX_CAP)
+    if p.get('include_companions') and 'MC_Mass_binary' in d:       # primaries and companions from the same Monte-Carlo solution
+        mb = d['MC_Mass_binary'].to_numpy(float)
+        d = d.copy()
+        d['MC_Mass'] = np.where(np.isfinite(mb), mb, d['MC_Mass'].to_numpy(float))
     # mass-quality gate: approx_ML masses (L(M) fallback) are dropped unless the request opts in
     prim, n_approx = IMF.mass_sample(d, include_approx_ml=bool(p.get('include_approx_ml', IMF.INCLUDE_APPROX_ML)))
     prim = prim[np.isfinite(prim) & (prim >= lo) & (prim <= hi)]
@@ -622,7 +649,7 @@ def dl_iso():
 
 @app.get(API_PREFIX + '/download-parsec')
 def dl_parsec():
-    """The PARSEC file exactly as CMD 3.8 returned it (the isochrone used in the plot), preceded by '#' provenance lines."""
+    """The PARSEC file exactly as CMD returned it (the isochrone used in the plot), preceded by '#' provenance lines."""
     pz = STATE['parsec']
     if not pz or not pz.get('raw'):
         raise HTTPException(404, 'No PARSEC file yet: press Apply Extinction & Fetch PARSEC first.')
@@ -703,6 +730,8 @@ def compute_binaries(req: BinariesReq):
         logm, lim = _fit_limit({}, a_src)
         mle = IMF.mle_slope(prim, 10 ** logm, seed=IMF.BOOT_SEED)
         m_to = float(iso_ms.loc[iso_ms['label'] == 1, 'Mass'].max()) if 'label' in iso_ms else float(iso_ms['Mass'].max())
+        if not np.isfinite(m_to):                                        # isochrone without label 1 rows
+            m_to = float(iso_ms['Mass'].max())
         mass = BIN.cluster_mass(tab, mle, m_to, f_bin=f_bin)
         mass.update(alpha=mle['alpha'], gamma=mle['gamma'], m_min=mle['m_min'], m_turnoff=m_to, fit_min_source=lim['source'])
     except ValueError as e:
@@ -715,6 +744,7 @@ def compute_binaries(req: BinariesReq):
     if a_src is not None:                                                         # additive: makes the (unchecked) companion-mass option usable
         for c in ('MC_CompMass', 'is_binary', 'q'):
             a['df'][c] = tab[c].to_numpy()
+        a['df']['MC_Mass_binary'] = tab['MC_Mass'].to_numpy()             # primary mass consistent with MC_CompMass
     n_un = int(tab['MC_Mass'].isna().sum())
     warns = []
     if n_un > 0.2 * len(tab):
@@ -729,6 +759,16 @@ def compute_binaries(req: BinariesReq):
     return _clean_json(out)
 
 
+def _zp_frame(d: pd.DataFrame) -> pd.DataFrame:
+    """Apply the parallax zero-point chosen on the Isochrone tab, so velocities, dynamics and 3-D positions use the same distance."""
+    zp = (STATE['ext'] or {}).get('plx_zp') or 0.0
+    if not zp or 'Plx' not in d:
+        return d
+    d = d.copy()
+    d['Plx'] = d['Plx'] - zp
+    return d
+
+
 def _vetted_only(d: pd.DataFrame) -> pd.DataFrame:
     """Velocity fits use only stars with a Gaia quality solution: stars marked Quality_flag == 'unvetted' (RUWE missing / Nper == 0, kept by the DR4 preset) are left out."""
     return d[d['Quality_flag'] != 'unvetted'] if 'Quality_flag' in d.columns else d
@@ -738,7 +778,7 @@ def _vetted_only(d: pd.DataFrame) -> pd.DataFrame:
 def compute_velocities(req: VelocitiesReq):
     """Tangential velocities, v_out / v_az, ML velocity dispersion (kinematics.compute_velocities)."""
     p = req.model_dump(exclude_unset=True)
-    d = _vetted_only(analysis_rows(p['filename']))
+    d = _zp_frame(_vetted_only(analysis_rows(p['filename'])))
     mass = p.get('mass') or ((STATE['binaries'] or {}).get('mass') or {}).get('M_T')
     try:
         r = KIN.compute_velocities(d, eta=float(p.get('eta', KIN.ETA_VIRIAL)), plx_mode=p.get('plx_mode') or KIN.VEL_PLX_MODE,
@@ -758,18 +798,20 @@ def compute_velocities(req: VelocitiesReq):
 def compute_dynamics(req: DynamicsReq):
     """Mass segregation (MSR), tidal radius, relaxation time, optional orbit / tail check (dynamics.py)."""
     p = req.model_dump(exclude_unset=True)
-    d = analysis_rows(p['filename'])
+    d = _zp_frame(analysis_rows(p['filename']))
     if 'MC_Mass' not in d:
         raise HTTPException(400, 'No MC_Mass column: run "Apply Extinction & Fetch PARSEC" first.')
     bt = STATE['binaries']
     masses = d['MC_Mass'].to_numpy(float)
     if bt is not None and len(bt['table']) == len(d):                             # prefer the binary-aware primary mass; fall back per star when unmatched
-        mc = bt['table']['MC_Mass'].to_numpy(float)
+        mc = bt['table']['MC_Mass'].to_numpy(float).copy()
+        if 'Star_Type' in d:
+            mc[d['Star_Type'].isin(EVOLVED_TYPES).to_numpy()] = np.nan     # binary matching is main-sequence only
         masses = np.where(np.isfinite(mc), mc, masses)
     ra, dec = d['RA_ICRS'].to_numpy(float), d['DE_ICRS'].to_numpy(float)
     if ra.max() - ra.min() > 180:
         ra = np.where(ra < 180, ra + 360, ra)
-    d_pc = float(1000.0 / np.nanmedian(d['Plx']))
+    d_pc = float(1000.0 / np.nanmedian(d['Plx'].where(d['Plx'] > 0)))
     tx, ty = KIN.tangent_offsets(ra, dec)
     xy = np.column_stack([tx, ty]) * d_pc
     msr = DYN.mass_segregation_ratio(xy, masses, p.get('n_massive') or DYN.N_MASSIVE, int(p.get('n_random', DYN.N_RANDOM)))
@@ -786,7 +828,13 @@ def compute_dynamics(req: DynamicsReq):
             out['notes'].append(f'velocity dispersion unavailable: {e}')
     sig = p.get('sigma_1d') or (vel or {}).get('sigma_1d_kms')
     if sig:
-        n_tot = int(p.get('n_total') or max(len(d), round(float(m_t) / max(np.nanmean(masses), 1e-3))))
+        n_un = ((bt or {}).get('mass') or {}).get('N_unseen')
+        if n_un is not None:
+            n_guess = len(d) + round(n_un)
+        else:
+            mean_m = np.nanmean(masses) if np.isfinite(masses).any() else np.nan
+            n_guess = max(len(d), round(float(m_t) / max(mean_m, 1e-3))) if np.isfinite(mean_m) else len(d)
+        n_tot = int(p.get('n_total') or n_guess)
         out['relaxation'] = DYN.relaxation_time(n_tot, r_hn * 4.0 / 3.0, float(sig))
         age = (STATE['ext'] or {}).get('logAge')
         if age is not None:
@@ -802,7 +850,7 @@ def compute_dynamics(req: DynamicsReq):
                 tail['orbit_path_pc'] = tail['orbit_path_pc'][::10]
                 tail['t_myr'] = tail['t_myr'][::10]
                 out['orbit'] = tail
-            except (RuntimeError, ValueError) as e:
+            except (RuntimeError, ValueError, KeyError) as e:
                 out['notes'].append(f'orbit / tail check skipped: {e}')
         else:
             out['notes'].append('orbit / tail check skipped: no cluster radial velocity (needs >= 3 Gaia RVs)')
@@ -834,7 +882,7 @@ def fit_isochrone_likelihood(req: IsoFitReq):
     except ValueError as e:
         raise HTTPException(400, str(e))
     pb, po = r.pop('p_binary_seq'), r.pop('p_outlier')
-    r['dust_warning'] = EXT.dust_warning(d, src) if src == 'sfd' else None
+    r['dust_warning'] = EXT.dust_warning(d, src) if src == 'sfd' and not str(ext.get('ebv_mode', '')).startswith('fixed') else None
     r.update(n_binary_seq=int((pb > 0.5).sum()), n_outlier=int((po > 0.5).sum()), legacy_note='fit_quality (nearest-point distance) is unchanged in /compute-cmd')
     STATE['isofit'] = r
     return _clean_json(r)
@@ -869,4 +917,4 @@ def index(request: Request):
         if not request.cookies.get(SESSION_COOKIE):                # a new visitor gets a private session
             resp.set_cookie(SESSION_COOKIE, uuid.uuid4().hex, max_age=SESSION_TTL_S, httponly=True, samesite='lax')
         return resp
-    raise HTTPException(404, 'Put the front end next to backend.py as index.html to serve it here.')
+    raise HTTPException(404, 'Put the front end next to the starnest package as index.html to serve it here.')

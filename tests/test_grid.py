@@ -116,7 +116,7 @@ def test_get_parsec_serves_grid_offline_and_raw_is_reparseable(allow_mock):
 def test_fallback_to_cmd_when_grid_missing_or_out_of_range(monkeypatch, tmp_path, allow_mock):
     called = {}
 
-    def fake_fetch(a, m, v, url=None):
+    def fake_fetch(a, m, v, url=None, photsys=None):
         called['args'] = (a, m, v)
         raise EXT.CMDRequestError('offline in test')
     monkeypatch.setattr(EXT, 'fetch_parsec_raw', fake_fetch)
@@ -170,7 +170,7 @@ def test_age_grid_request_is_sent_in_the_post_body(monkeypatch):
     def fake_http(method, url, **kw):
         sent.append((method, 'body' if 'data' in kw else 'query' if 'params' in kw else 'none'))
         if method == 'POST':
-            return (Rep('<html>output123456 link</html>') if 'data' in kw else Rep('<html>CMD 3.8 input form</html>')), True
+            return (Rep('<html>output123456 link</html>') if 'data' in kw else Rep('<html>CMD 3.9 input form</html>')), True
         return Rep('', b'# table\n'), True
 
     monkeypatch.setattr(EXT, '_http', fake_http)

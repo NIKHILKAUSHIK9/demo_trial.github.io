@@ -83,12 +83,13 @@
       else {
         const bs = [];
         rows.forEach((r) => {
-          const b = Number(r[CFG.BIAS_COLUMN]), p = Number(r.Plx);
+          const num = (v) => (v === '' || v === null || v === undefined ? NaN : Number(v));   // blank is missing, not 0
+          const b = num(r[CFG.BIAS_COLUMN]), p = num(r.Plx);
           if (Number.isFinite(b) && Number.isFinite(p)) { r.Plx_raw = p; r.Plx = p - b; bs.push(b); }
         });
         info.correction = 'per_star_bias'; info.nCorrected = bs.length;
         if (bs.length) { bs.sort((x, y) => x - y); info.biasMedian = bs[Math.floor(bs.length / 2)]; }
-        const nPlx = rows.filter((r) => Number.isFinite(Number(r.Plx))).length;
+        const nPlx = rows.filter((r) => r.Plx !== '' && r.Plx !== null && r.Plx !== undefined && Number.isFinite(Number(r.Plx))).length;
         if (nPlx > bs.length) warnings.push(`${nPlx - bs.length} stars have a parallax but no bias value and stay uncorrected.`);
       }
     }

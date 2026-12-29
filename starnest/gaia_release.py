@@ -105,6 +105,11 @@ def _read_bytes(file_or_path) -> str:
 
 def first_table(text: str):
     """Cut a multi-table export at the first table break. Returns (text of the first table, number of data-like lines dropped)."""
+    lead = 0                                            # leading '#' / blank lines are a header comment, not a table break
+    while lead < len(text) and text[lead] in '#\r\n':
+        nl = text.find('\n', lead)
+        lead = len(text) if nl < 0 else nl + 1
+    text = text[lead:]
     m = TABLE_BREAK.search(text)
     if m is None:
         return text, 0
@@ -207,10 +212,11 @@ def add_photometric_errors(df: pd.DataFrame):
 
 
 def apply_photometric_offset(df: pd.DataFrame, info: dict, mode: str = 'none'):
-    """Optional DR4 -> DR3-equivalent photometric shift. OFF by default: DR4 passbands are not confirmed in the isochrone service, so this is a measured
-    empirical bridge, not a calibration. Raw values stay in Gmag_raw / BPmag_raw / RPmag_raw.
+    """Optional DR4 -> DR3-equivalent photometric shift. OFF by default: since CMD 3.9 the isochrone itself is available in the DR4 passbands
+    (extinction_isochrone.PHOTSYSTEMS['gaiaDR4'], chosen automatically), which is the preferred route. This shift is a measured empirical bridge, not a
+    calibration; a shifted table is paired with the EDR3 isochrone, never with the DR4 one. Raw values stay in Gmag_raw / BPmag_raw / RPmag_raw.
     TERMINOLOGY: shift = median(DR4 - DR3) per band from a positional cross-match; DR4 stars are corrected by SUBTRACTING it so that they sit on the
-    DR3 (EDR3-passband) scale the local PARSEC grid is built on.
+    DR3 (EDR3-passband) scale the gaiaEDR3 isochrones use.
     WORKFLOW: 1) DR3 or mode 'none' -> untouched; 2) DR4: for stars with G < PHOT_OFFSET_G_MAX subtract the per-band shift; BP-RP recomputed by the same shift;
     3) record mode, shifts, G limit and the number of stars changed in info. Stars fainter than the limit are NOT shifted (their BP / RP differences drift)."""
     if mode not in PHOT_OFFSET_MODES:
@@ -262,6 +268,8 @@ def completeness_check(df: pd.DataFrame) -> dict:
     if ra is not None and de is not None and n >= SECTOR_MIN_ROWS:
         ok = ra.notna() & de.notna()
         ra, de = ra[ok], de[ok]
+        if ra.max() - ra.min() > 180:                        # cone straddles RA = 0/360
+            ra = ra.where(ra >= 180, ra + 360)
         cx, cy = (ra.min() + ra.max()) / 2, (de.min() + de.max()) / 2
         ang = np.degrees(np.arctan2(de - cy, (ra - cx) * np.cos(np.radians(cy)))) % 360
         cnt = np.histogram(ang, bins=SECTOR_BINS, range=(0, 360))[0]

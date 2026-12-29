@@ -53,7 +53,7 @@
     if (!p || p.state !== 'done') return warn(['No isochrone has been fitted yet: press "Apply Extinction & Fetch PARSEC" on the Isochrone page first. Without it nothing here is meaningful.']);
     const msgs = [];
     if (String(p.grid_source || '').toUpperCase() === 'MOCK') msgs.push('The isochrone grid in use is a MOCK test grid, NOT PARSEC. Every mass, A_V and DM below is invalid.');
-    return (msgs.length ? warn(msgs, 'red') : '') + `<div class="text-[11px] text-gray-500">Isochrone: ${esc(p.service || 'CMD 3.8')}${p.interpolated ? ' (bilinear blend of grid nodes)' : ''}, logAge ${num(p.logAge, 2)}, [M/H] ${num(p.MH, 2)}, A<sub>V</sub> sent ${num(p.A_V_sent, 3)}.</div>`;
+    return (msgs.length ? warn(msgs, 'red') : '') + `<div class="text-[11px] text-gray-500">Isochrone: ${esc(p.service || 'CMD')}${p.system ? `, ${esc(p.system)}` : ''}${p.interpolated ? ' (bilinear blend of grid nodes)' : ''}, logAge ${num(p.logAge, 2)}, [M/H] ${num(p.MH, 2)}, A<sub>V</sub> sent ${num(p.A_V_sent, 3)}.</div>`;
   };
 
   async function call(root, endpoint, opts) {
@@ -96,7 +96,7 @@
       const root = $('pn-rel'); busy(btn, true);
       const body = { n_resample: optNum('rel-n'), min_cluster_size: optNum('rel-mcs') }; const s = optNum('rel-seed'); if (s !== undefined) body.seed = s;
       const r = await post(root, '/gmm-diagnostics', body); busy(btn, false); if (!r) return;
-      const cut = parseFloat(($('input-cutoff') || {}).value) || 0.5;
+      const cut = r.cutoff ?? (parseFloat(($('input-cutoff') || {}).value) || 0.5);   // the cutoff of the run, not the current input box
       const rows = r.table || [], mem = rows.filter((x) => x.PMemb >= cut);
       const border = rows.filter((x) => Math.abs(x.PMemb - cut) < CFG.BORDERLINE_HALF_WIDTH).length;
       const h = r.hdbscan || {}, m = r.members || {};
@@ -168,6 +168,9 @@
       if (!r.converged) msgs.push('The optimiser did not converge: do not quote these numbers.');
       if (r.f_out > 0.45 || r.f_out < 1e-3) msgs.push(`Outlier fraction ${num(r.f_out, 3)} sits at a boundary of its allowed range: it is poorly constrained by this sample.`);
       if (r.dust_source === 'free') msgs.push('Dust is free: A_V and DM are degenerate with age and metallicity; only the DM prior holds the fit.');
+      if (r.dust_warning) msgs.push(esc(r.dust_warning));
+      if (r.f_bin_pegged === 'upper' || r.fit_valid === false) msgs.push('Binary fraction sits at its upper limit: A_V, age and distance of this fit are not constrained.');
+      if (r.av_pegged) msgs.push(`A_V sits on its ${esc(r.av_pegged)} bound: the bound, not the CMD, set A_V and the distance.`);
       root.querySelector('.pn-out').innerHTML = isoProvenance() + warn(msgs) +
         tiles([tile('A<sub>V</sub>', pm(r.A_V, r.A_V_err, 3), `E(B&minus;V) = ${num(r.E_BV, 3)}`), tile('Distance modulus', pm(r.DM, r.DM_err, 3), `d = ${num(r.d_pc, 1)} pc`),
                tile('Binary-sequence fraction', num(r.f_bin, 3), `${r.n_binary_seq ?? '—'} stars with p &gt; 0.5`), tile('Outlier fraction', num(r.f_out, 3), `${r.n_outlier ?? '—'} stars with p &gt; 0.5`)]) +

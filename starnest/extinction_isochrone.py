@@ -34,6 +34,7 @@ import os
 import re
 import threading
 import time
+import urllib.parse
 import zlib
 from datetime import datetime, timezone
 
@@ -53,13 +54,25 @@ NET_IPV4_ONLY = os.environ.get('STARNEST_IPV4_ONLY', '0') == '1'         # True:
 NET_CONNECT_TIMEOUT_S = 30                                             # TCP connect timeout (a blocked host is reported after ~this x retries)
 
 # --- IRSA dust (E(B-V)) ---
-EBV_MODE = 'center'            # 'fixed' | 'center' (ONE IRSA call at the cluster centre) | 'per_star' (one call per sky cell, then averaged)
+EBV_MODE = 'irsa_table'        # 'irsa_table' (member table uploaded to IRSA: one E(B-V) per star, their AVERAGE is used) | 'center' (ONE IRSA call at the cluster centre)
+                               # | 'per_star' (one call per sky cell, each star keeps its own value) | 'fixed' (typed value)
 EBV_FIXED = None               # float used when EBV_MODE == 'fixed'
 EBV_KEY = 'ext SFD mean'       # IRSA ebv-section column ('ext SandF mean' for the Schlafly&Finkbeiner map)
 IRSA_RETRIES, IRSA_WAIT_S = 4, 3.0           # connection failures only (flaky networks); bad answers are not retried
 IRSA_ROUND_DEG = 0.05          # per_star: stars inside the same 0.05 deg cell share ONE IRSA query (SFD beam is ~6 arcmin)
 IRSA_MAX_QUERIES = 150         # per_star: refuse more unique cells than this (use 'center')
 IRSA_MIN_INTERVAL_S = 0.3      # pause between consecutive IRSA calls
+# table upload (mode 'irsa_table'): the form behind "Upload Table" on https://irsa.ipac.caltech.edu/applications/DUST/ (a web form, not part of IRSA's documented program interface)
+IRSA_HOST = 'https://irsa.ipac.caltech.edu'
+IRSA_TABLE_URL = IRSA_HOST + '/cgi-bin/bgTools/nph-bgExec'          # receives the upload and runs the job
+IRSA_TABLE_MONITOR = IRSA_HOST + '/cgi-bin/bgTools/nph-bgMonitor'   # status page of a job that takes longer than ~18 s
+IRSA_TABLE_FORM = {'bgApp': '/DUST/nph-dust', 'allskyhdr': 'dust.fits', 'mode': 'cgi', 'outtype': 'table', 'locstr': '', 'regSize': '5.0'}   # hidden fields of that form
+IRSA_TABLE_MAX_ROWS = 20000    # IRSA limit per upload
+IRSA_TABLE_POLL_S = 15.0       # the status page itself refreshes every 15 s
+IRSA_TABLE_MAX_WAIT_S = 1800   # give up after this (IRSA needs ~0.2 s per star)
+IRSA_TABLE_KEYS = ('E_B_V_SFD', 'mean_E_B_V_SFD', 'stdev_E_B_V_SFD', 'E_B_V_SandF', 'mean_E_B_V_SandF', 'stdev_E_B_V_SandF')   # columns copied into the member CSV
+IRSA_TABLE_USE = {'ext SFD mean': 'mean_E_B_V_SFD', 'ext SFD ref': 'E_B_V_SFD'}                  # EBV_KEY -> table column averaged (SFD scale, goes with AV_PER_EBV = 2.742)
+IRSA_TABLE_POS_TOL_DEG = 2e-4  # a returned row must have the position that was sent
 
 # --- extinction law used for the de-reddened columns ---
 LOGAGE_CEIL = 10.13            # upper PARSEC logAge accepted
@@ -68,7 +81,8 @@ MAG_LIMIT_MARGIN = 1.0         # mag; 'auto' truncates only if the isochrone (at
 MAG_LIMIT_WIDTH = 0.1          # mag; softness of that limit
 AV_PER_EBV = 2.742             # SFD E(B-V) -> A_V (S&F 2011). Original code used 3.1 (=13% too high for SFD)
 AG_AV, ABP_AV, ARP_AV = (LAW.FIXED[_b] for _b in ('G', 'BP', 'RP'))   # reference-code constants, used only with ext_law='fixed'
-DUST_DISTANCE_CORR = True      # scale the SFD column (total Galactic dust) to the part in front of the cluster; False = use the total column
+DUST_DISTANCE_CORR = False     # False = use the IRSA value as it is (total Galactic dust); True = scale it to the part in front of the cluster. An average dust layer:
+                               # right for NGC 2910 (A_V 0.90 against 0.75 from the CMD), wrong for Ruprecht 147 (0.15 against 0.34; the unscaled value is 0.35)
 DUST_SCALE_HEIGHT_PC = 125.0   # scale height h of the dust layer (Bonifacio, Monai & Beers 2000)
 USE_CLUSTER_DM = True          # True: one DM from median member parallax; False: per-star DM
 PLX_ZP = 0.0                   # parallax zero-point (mas)
@@ -144,7 +158,7 @@ OUT_DIR = './starnest_output'
 
 
 class CMDRequestError(RuntimeError):
-    """Deterministic CMD failure (bad parameters / unexpected page): NOT retried, so the shared server is not hammered."""
+    """Deterministic CMD / IRSA failure (bad parameters / unexpected page): NOT retried, so the shared server is not hammered."""
 
 
 class NetworkNotAllowed(RuntimeError):
@@ -232,10 +246,103 @@ def _irsa_cached(cell: tuple, cache_only: bool) -> float:
     return v
 
 
+_IRSA_STARS: dict = {}          # (ra, dec) rounded to 1e-5 deg -> tuple of IRSA_TABLE_KEYS values
+
+
+def irsa_table_text(ra, dec) -> str:
+    """Positions as an IPAC table (fixed-width columns, lower-case ra / dec), the format the IRSA upload form asks for."""
+    rows = ''.join(f' {a:14.6f} {b:14.6f}\n' for a, b in zip(ra, dec))
+    return '|      ra      |      dec     |\n|    double    |    double    |\n|      deg     |      deg     |\n' + rows
+
+
+def _irsa_table_link(html: str) -> str | None:
+    """Address of extinction.tbl on the result page (IRSA host only), or None while the job is running."""
+    m = re.search(r'href="([^"]+/extinction\.tbl)"', html)
+    if m is None:
+        return None
+    url = urllib.parse.urljoin(IRSA_HOST, m.group(1)).replace(':443/', '/')
+    if urllib.parse.urlparse(url).hostname != urllib.parse.urlparse(IRSA_HOST).hostname:
+        raise CMDRequestError(f'IRSA result link points to another host: {url}')
+    return url
+
+
+def _irsa_table_upload(ra: np.ndarray, dec: np.ndarray) -> pd.DataFrame:
+    """THE network step of mode 'irsa_table': upload the positions, wait for the job, download IRSA's table. Returns one row per star, in the order sent.
+    TERMINOLOGY: S&F = Schlafly & Finkbeiner 2011 recalibration (0.86 x SFD); ref value = map pixel at the star; mean = average within 5 arcmin of it.
+    WORKFLOW: 1) POST the IPAC table with the form's own fields (a new session each time, so that two users never share an IRSA workspace); 2) short jobs answer
+    with the result page, longer ones with a status page that names the job: ask the monitor every IRSA_TABLE_POLL_S; 3) download extinction.tbl; 4) check that
+    every row has the position that was sent."""
+    from astropy.io import ascii as _ascii
+    head = {'User-Agent': 'StarNest (python-requests)'}
+    r, _ = _http('POST', IRSA_TABLE_URL, data=IRSA_TABLE_FORM, files={'upload': ('members.tbl', irsa_table_text(ra, dec), 'text/plain')}, headers=head, timeout=180)
+    r.raise_for_status()
+    html, t0 = r.text, time.time()
+    link = _irsa_table_link(html)
+    while link is None:
+        ws = re.search(r'name="ws"\s+value="(/[\w./-]+)"', html)
+        if ws is None:                                       # neither a result nor a job: the page holds an error message
+            raise CMDRequestError(f'IRSA table upload was refused: {_page_text(html)[:300]}')
+        if time.time() - t0 > IRSA_TABLE_MAX_WAIT_S:
+            raise CMDRequestError(f'IRSA table job not finished after {IRSA_TABLE_MAX_WAIT_S} s')
+        time.sleep(IRSA_TABLE_POLL_S)
+        r, _ = _http('GET', IRSA_TABLE_MONITOR, params={'ws': ws.group(1)}, headers=head, timeout=180)
+        r.raise_for_status()
+        html = r.text
+        link = _irsa_table_link(html)
+    r, _ = _http('GET', link, headers=head, timeout=180)
+    r.raise_for_status()
+    t = _ascii.read(r.text, format='ipac').to_pandas()
+    miss = [c for c in IRSA_TABLE_KEYS if c not in t]
+    if miss or len(t) != len(ra):
+        raise CMDRequestError(f'IRSA returned {len(t)} rows for {len(ra)} stars' + (f'; missing columns {miss}' if miss else ''))
+    off = np.maximum(np.abs((t['ra'].to_numpy(float) - ra + 180) % 360 - 180), np.abs(t['dec'].to_numpy(float) - dec))
+    if not (off <= IRSA_TABLE_POS_TOL_DEG).all():
+        raise CMDRequestError('IRSA returned the stars in a different order or at other positions')
+    return t[list(IRSA_TABLE_KEYS)].apply(pd.to_numeric, errors='coerce')
+
+
+def irsa_star_table(df: pd.DataFrame, cache_only: bool = False) -> tuple:
+    """IRSA E(B-V) columns for every star of df: (DataFrame with IRSA_TABLE_KEYS on df.index, info).
+    WORKFLOW: 1) a file that already carries the columns (the CSV this app wrote) is used as it is; 2) stars seen before come from the cache; 3) the rest go to IRSA
+    in one upload. Only sky positions are sent; Gaia DR3 (epoch 2016.0) and DR4 (2017.5) positions differ by far less than one map pixel (2.4 arcmin)."""
+    if all(k in df for k in IRSA_TABLE_KEYS) and df[list(IRSA_TABLE_KEYS)].notna().any().all():
+        return df[list(IRSA_TABLE_KEYS)].apply(pd.to_numeric, errors='coerce'), dict(n_queries=0, n_failed=0, source='file')
+    ra, dec = df[COL['ra']].to_numpy(float), df[COL['dec']].to_numpy(float)
+    keys = [(round(a, 5), round(b, 5)) if np.isfinite(a) and np.isfinite(b) else None for a, b in zip(ra, dec)]
+    todo = sorted({k for k in keys if k is not None and k not in _IRSA_STARS})
+    if todo:
+        if cache_only:
+            raise NetworkNotAllowed('IRSA values not cached')
+        if len(todo) > IRSA_TABLE_MAX_ROWS:
+            raise ValueError(f"{len(todo)} stars exceed the IRSA limit of {IRSA_TABLE_MAX_ROWS} per upload. Use E(B-V) mode center.")
+        pos = np.array(todo, float)
+        t = _retry(lambda: _irsa_table_upload(pos[:, 0], pos[:, 1]), 2, IRSA_WAIT_S, 'IRSA table upload')
+        with _IRSA_LOCK:
+            _IRSA_STARS.update(zip(todo, t.itertuples(index=False, name=None)))
+    nan = (np.nan,) * len(IRSA_TABLE_KEYS)
+    out = pd.DataFrame([_IRSA_STARS[k] if k is not None else nan for k in keys], columns=list(IRSA_TABLE_KEYS), index=df.index)
+    return out, dict(n_queries=int(bool(todo)), n_failed=int(out.isna().any(axis=1).sum()), source='upload' if todo else 'cache')
+
+
 def get_ebv_info(df: pd.DataFrame, mode: str = EBV_MODE, ebv_fixed: float | None = EBV_FIXED,
                  progress=None, cache_only: bool = False):
-    """E(B-V) per star + info dict(n_queries, n_failed, cells). progress: optional callable(frac) for per_star."""
+    """E(B-V) per star + info dict(n_queries, n_failed, cells). progress: optional callable(frac) for per_star.
+    Mode 'irsa_table' returns the AVERAGE of the per-star IRSA values for every star; the individual values are in info['table']. If the upload form fails, the
+    documented one-position service is asked for the cluster centre instead (info['fallback'])."""
     n = len(df)
+    if mode == 'irsa_table':
+        try:
+            t, info = irsa_star_table(df, cache_only)
+        except NetworkNotAllowed:                            # automatic refresh: use the centre value if this session already has it (e.g. the upload failed before)
+            v, info = get_ebv_info(df, 'center', None, progress, True)
+            return v, dict(info, fallback='No star-by-star IRSA values for these stars yet; the value at the cluster centre is used.')
+        except RuntimeError as e:
+            v, info = get_ebv_info(df, 'center', None, progress, cache_only)
+            return v, dict(info, fallback=f'IRSA table upload failed ({e}); the value at the cluster centre is used instead.')
+        v = t[IRSA_TABLE_USE[EBV_KEY]].to_numpy(float)
+        if not np.isfinite(v).any():
+            raise RuntimeError('IRSA returned no E(B-V) for these positions')
+        return np.full(n, np.nanmean(v)), dict(info, table=t, stars=v)
     if mode == 'fixed':
         if ebv_fixed is None:
             raise ValueError("mode='fixed' requires ebv_fixed")
@@ -294,11 +401,11 @@ def photometry_ok(df: pd.DataFrame, photsys: str | None = None) -> np.ndarray:
 
 def apply_extinction(members: pd.DataFrame, mode: str = EBV_MODE, ebv_fixed: float | None = EBV_FIXED,
                      plx_zp: float = PLX_ZP, use_cluster_dm: bool = USE_CLUSTER_DM, progress=None, cache_only: bool = False,
-                     photsys: str | None = None, law: str | None = None, distance_corr: bool | None = None):
+                     photsys: str | None = None, law: str | None = None, distance_corr: bool | None = None, ebv_override: float | None = None):
     """Returns (df_ext, meta). df_ext adds E_BV, A_G, A_BP, A_RP, distance_modulus, M_G_corr, M_BP_corr, M_RP_corr,
     bp_rp_corr, bprp_corr_ok, phot_ok, M_G_obs, bp_rp_obs. meta carries the MEAN E(B-V)/A_V that is forwarded to CMD.
     WORKFLOW: 1) distance from the member parallaxes; 2) E(B-V) from the map or the typed value; 3) map value x dust_factor(d, b) (distance_corr, default
-    DUST_DISTANCE_CORR; a typed value is never scaled); 4) A_V = AV_PER_EBV E(B-V); 5) intrinsic colour and k_band per star (ext_law); 6) corrected columns."""
+    DUST_DISTANCE_CORR; a typed or edited value is never scaled; ebv_override = the user's own number in place of the map value, the map value stays in meta); 4) A_V = AV_PER_EBV E(B-V); 5) intrinsic colour and k_band per star (ext_law); 6) corrected columns."""
     need = [COL[k] for k in ('ra', 'dec', 'g', 'bp', 'rp', 'plx')]
     miss = [c for c in need if c not in members.columns]
     if miss:
@@ -307,6 +414,12 @@ def apply_extinction(members: pd.DataFrame, mode: str = EBV_MODE, ebv_fixed: flo
     d = members.copy()
     ebv, info = get_ebv_info(d, mode, ebv_fixed, progress, cache_only)
     d['E_BV'] = ebv
+    star = info.get('stars', ebv)                                  # individual map values behind the average
+    star = star[np.isfinite(star)]
+    if info.get('table') is not None:
+        for c in IRSA_TABLE_KEYS:
+            d[c] = info['table'][c].to_numpy(float)
+    edited = ebv_override is not None and mode != 'fixed'
     d = d.dropna(subset=['E_BV', COL['g'], COL['bp'], COL['rp']]).copy()
     if d.empty:
         raise ValueError('No stars left after E(B-V)/photometry NaN removal.')
@@ -321,9 +434,12 @@ def apply_extinction(members: pd.DataFrame, mode: str = EBV_MODE, ebv_fixed: flo
         d['distance_modulus'] = 5 * np.log10(1000.0 / plx.where(plx > 0)) - 5
         d_pc = float(10 ** ((d['distance_modulus'].median() + 5) / 5))
     ebv_map = float(d['E_BV'].mean())
+    if edited:
+        d['E_BV'] = float(ebv_override)
     b_deg = float(galactic_b_deg(_ra_median(d[COL['ra']]), np.nanmedian(d[COL['dec']])))
-    corr = mode != 'fixed' and (DUST_DISTANCE_CORR if distance_corr is None else bool(distance_corr)) and np.isfinite(b_deg)
-    fac = dust_factor(d_pc, b_deg) if corr else 1.0
+    corr = mode != 'fixed' and not edited and (DUST_DISTANCE_CORR if distance_corr is None else bool(distance_corr)) and np.isfinite(b_deg)
+    fac_model = dust_factor(d_pc, b_deg) if np.isfinite(b_deg) else 1.0
+    fac = fac_model if corr else 1.0
     d['E_BV'] = d['E_BV'] * fac
     av = (AV_PER_EBV * d['E_BV']).to_numpy(float)
     d['bp_rp_obs'] = d[COL['bp']] - d[COL['rp']]
@@ -342,7 +458,8 @@ def apply_extinction(members: pd.DataFrame, mode: str = EBV_MODE, ebv_fixed: flo
                 A_V_mean=float(AV_PER_EBV * e_mean), d_pc=float(d_pc),
                 DM=float(d['distance_modulus'].median()), frac_colour_ok=float(d['bprp_corr_ok'].mean()),
                 A_G=float(np.nanmedian(d['A_G'])), A_BP=float(np.nanmedian(d['A_BP'])), A_RP=float(np.nanmedian(d['A_RP'])), ext_law=law,
-                E_BV_map=ebv_map, dust_factor=float(fac), dust_corrected=bool(corr), gal_b_deg=b_deg, n_phot_flagged=int((~d['phot_ok']).sum()),
+                E_BV_map=ebv_map, E_BV_map_min=float(star.min()), E_BV_map_max=float(star.max()), E_BV_map_n=int(len(star)), E_BV_edited=bool(edited),
+                E_BV_scaled=ebv_map * fac_model, irsa_source=info.get('source'), irsa_fallback=info.get('fallback'), dust_factor=float(fac), dust_corrected=bool(corr), gal_b_deg=b_deg, n_phot_flagged=int((~d['phot_ok']).sum()),
                 irsa_queries=int(info.get('n_queries', 0)), irsa_failed=int(info.get('n_failed', 0)),
                 irsa_dropped_stars=int(len(members) - len(d)))
     return d, meta

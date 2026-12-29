@@ -405,7 +405,7 @@ def compute_cmd(req: ComputeCmdReq):
     p = req.model_dump(exclude_unset=True)
     members = get_rows(p['members_filename'])
     age, mh = float(p['age']), float(p.get('metallicity') or 0.0)
-    mode = p.get('ebv_mode') or 'center'
+    mode = p.get('ebv_mode') or EXT.EBV_MODE
     handling = p.get('iso_extinction') or 'reddened'
     allow_net = p.get('allow_network', True) is not False
     if handling not in ('reddened', 'intrinsic'):
@@ -423,16 +423,19 @@ def compute_cmd(req: ComputeCmdReq):
     if photsys_warn:
         notes.append('WARNING: ' + photsys_warn)
     kw = dict(plx_zp=p.get('plx_zp') or 0.0, use_cluster_dm=p.get('use_cluster_dm') is not False, photsys=photsys, law=p.get('ext_law'),
-              distance_corr=p.get('dust_distance_corr'))
+              distance_corr=p.get('dust_distance_corr'), ebv_override=p.get('ebv_override'))
     try:
         try:
             d, meta = EXT.apply_extinction(members, mode=mode, ebv_fixed=p.get('ebv'), cache_only=not allow_net, **kw)
             wf['irsa'] = dict(state='done' if mode != 'fixed' else 'manual', mode=mode, queries=meta['irsa_queries'], failed=meta['irsa_failed'],
-                              dropped_stars=meta['irsa_dropped_stars'])
+                              dropped_stars=meta['irsa_dropped_stars'], source=meta['irsa_source'], average=meta['E_BV_map'], n=meta['E_BV_map_n'],
+                              min=meta['E_BV_map_min'], max=meta['E_BV_map_max'], edited=meta['E_BV_edited'], scaled=meta['E_BV_scaled'])
+            if meta['irsa_fallback']:
+                notes.append('WARNING: ' + meta['irsa_fallback'])
         except EXT.NetworkNotAllowed:             # automatic refresh before the user pressed Apply: use the typed E(B-V), ask nobody
             if p.get('ebv') is None:
                 raise ValueError('Press "Apply Extinction & Fetch PARSEC" to query IRSA (or choose mode fixed and type an E(B-V)).')
-            d, meta = EXT.apply_extinction(members, mode='fixed', ebv_fixed=p['ebv'], **kw)
+            d, meta = EXT.apply_extinction(members, mode='fixed', ebv_fixed=_pv(p, 'ebv_override', p['ebv']), **kw)
             meta['mode'] = 'fixed (IRSA not queried yet)'
             wf['irsa'] = dict(state='pending', mode=mode)
             notes.append('IRSA / PARSEC have not been queried yet: showing the typed E(B-V). Press "Apply Extinction & Fetch PARSEC".')
@@ -453,20 +456,24 @@ def compute_cmd(req: ComputeCmdReq):
         iso0 = r0['iso']
         rU = r0
         if handling == 'reddened' and av_send > 0.0005:
-            rU = EXT.get_parsec(round(age, 4), round(mh, 4), av_send, cache_only=not allow_net, photsys=photsys)
+            try:
+                rU = EXT.get_parsec(round(age, 4), round(mh, 4), av_send, cache_only=not allow_net, photsys=photsys)
+            except EXT.NetworkNotAllowed:                    # E(B-V) was edited: redden the isochrone at hand (within 0.01 mag of CMD at A_V = 1), nothing is requested
+                rU = dict(iso=LAW.redden(iso0, av_send, photsys, 'cmd'), raw=None, params={}, info=dict(source='local_law', service='reddened here (ext_law.py)', ssl_verified=True))
+                notes.append('Preview: the isochrone was reddened locally for this E(B-V). Press "Apply Extinction & Fetch PARSEC" for the CMD version.')
             check = EXT.check_reddening_shift(iso0, rU['iso'], av_send)
             if check['ok'] is False:
                 notes.append('WARNING: ' + check['message'])
         iso_plot, raw_used = rU['iso'], rU['raw']
-        wf['parsec'] = dict(state='done', rows=int(len(iso_plot)), kb=round(len(raw_used) / 1024, 1), logAge=age, MH=mh, A_V_sent=av_send,
+        wf['parsec'] = dict(state='done', rows=int(len(iso_plot)), kb=round(len(raw_used or b'') / 1024, 1), logAge=age, MH=mh, A_V_sent=av_send,
                             system=EXT.PHOTSYSTEMS[photsys]['short'] + ' (Vega)', photsys=photsys, photsys_reason=photsys_why, service=rU['info'].get('service', f'CMD {EXT.CMD_VERSION}'), tls_verified=bool(rU['info'].get('ssl_verified')),
                             file_url=rU['info'].get('source_url'), check=check, source=rU['info'].get('source', 'cmd'),
                             interpolated=rU['info'].get('interpolated'), grid_source=rU['info'].get('grid_source'))
         if rU['info'].get('grid_note'):
             notes.append(f"Local PARSEC grid not used ({rU['info']['grid_note']}); CMD was queried instead.")
-        if check is not None and rU['info'].get('source') == 'local_grid':
+        if check is not None and rU['info'].get('source') in ('local_grid', 'local_law'):
             check['independent'] = False                         # the shift was applied by us with the same coefficients: sanity check only
-            check['message'] = 'reddening applied analytically from the local grid (coefficients stored with the grid); sanity check only, not independent'
+            check['message'] = 'reddening applied analytically by this app; sanity check only, not independent'
     except EXT.NetworkNotAllowed:
         wf['parsec'] = dict(state='pending')
         notes.append('PARSEC not fetched yet: press "Apply Extinction & Fetch PARSEC" (one request per logAge / [M/H] / A_V).')
@@ -504,7 +511,7 @@ def compute_cmd(req: ComputeCmdReq):
         STATE['iso0'] = iso0                                # intrinsic (A_V=0) isochrone: G_lim -> mass conversion in /compute-imf
         STATE['ext'] = dict(plx_zp=float(p.get('plx_zp') or 0.0), ebv_mode=meta['mode'], DM=meta['DM'], A_G=meta['A_G'], A_BP=meta['A_BP'], A_RP=meta['A_RP'], A_V=av_mean, law=meta['ext_law'],
                             A_V_map=EXT.AV_PER_EBV * meta['E_BV_map'], dust_corrected=meta['dust_corrected'],
-                            E_BV=meta['E_BV_mean'], d_pc=meta['d_pc'], logAge=age, MH=mh, photsys=photsys)
+                            E_BV=meta['E_BV_mean'], E_BV_edited=meta['E_BV_edited'], d_pc=meta['d_pc'], logAge=age, MH=mh, photsys=photsys)
 
     reddened = handling == 'reddened'
     cx, my = ('bp_rp_obs', 'M_G_obs') if reddened else ('bp_rp_corr', 'M_G_corr')
@@ -518,7 +525,7 @@ def compute_cmd(req: ComputeCmdReq):
     else:
         isochrone = dict(color=[], mag=[], rows=[], source='none')
         wf['fit'] = dict(state='pending')
-    meta['dust_warning'] = EXT.dust_warning(members, meta.get('mode'), meta['dust_corrected'])     # additive; None when E(B-V) is typed or |b| >= EXT.DUST_WARN_B_DEG
+    meta['dust_warning'] = None if meta['E_BV_edited'] else EXT.dust_warning(members, meta.get('mode'), meta['dust_corrected'])     # additive; None when E(B-V) is typed or |b| >= EXT.DUST_WARN_B_DEG
     if meta['dust_warning']:
         notes.append(meta['dust_warning'])
     meta.update(engine='python', photsys=photsys, photsys_reason=photsys_why, note=' '.join(notes), workflow=wf, plot_space='reddened' if reddened else 'intrinsic', A_V_sent=av_send)
@@ -651,6 +658,17 @@ def dl_members():
 @app.get(API_PREFIX + '/download-extinction')
 def dl_ext():
     return _csv(STATE['analysis']['df'] if STATE['analysis'] else None, 'extinction_corrected.csv')
+
+
+@app.get(API_PREFIX + '/download-irsa')
+def dl_irsa():
+    """The member file with the E(B-V) columns IRSA returned for every star (E(B-V) mode 'irsa_table'). Uploading it again needs no new IRSA request."""
+    a = STATE['analysis']
+    if a is None or not all(c in a['df'] for c in EXT.IRSA_TABLE_KEYS):
+        raise HTTPException(404, "No IRSA table yet: choose the E(B-V) mode 'IRSA, every star' and press Apply Extinction & Fetch PARSEC.")
+    src = get_rows(a['src'])
+    keep = [c for c in src.columns if c in a['df'] and c not in EXT.IRSA_TABLE_KEYS]
+    return _csv(a['df'][keep + list(EXT.IRSA_TABLE_KEYS)], 'members_with_irsa_ebv.csv')
 
 
 @app.get(API_PREFIX + '/download-isochrone')
@@ -892,7 +910,7 @@ def fit_isochrone_likelihood(req: IsoFitReq):
             elif ext.get('dust_corrected'):                                        # SFD scaled to the cluster: wide prior, total column as ceiling
                 av_prior = float(ext['A_V'])
                 lik.update(av_prior_sigma=max(EXT.AV_PRIOR_SIGMA, EXT.AV_PRIOR_FRAC_SFD * av_prior), av_max=float(ext['A_V_map']))
-            else:                                                                  # total SFD column: only an upper limit, never a best value
+            else:                                                                  # total SFD column (also when the user tuned E(B-V) by eye): only an upper limit, never a best value
                 av_prior = None
                 lik.update(av_max=float(ext['A_V_map']))
         else:
@@ -912,7 +930,7 @@ def fit_isochrone_likelihood(req: IsoFitReq):
     except ValueError as e:
         raise HTTPException(400, str(e))
     pb, po = r.pop('p_binary_seq'), r.pop('p_outlier')
-    r['dust_warning'] = EXT.dust_warning(d, src, bool(ext.get('dust_corrected'))) if src == 'sfd' and not str(ext.get('ebv_mode', '')).startswith('fixed') else None
+    r['dust_warning'] = EXT.dust_warning(d, src, bool(ext.get('dust_corrected'))) if src == 'sfd' and not ext.get('E_BV_edited') and not str(ext.get('ebv_mode', '')).startswith('fixed') else None
     r.update(n_binary_seq=int((pb > 0.5).sum()), n_outlier=int((po > 0.5).sum()), legacy_note='fit_quality (nearest-point distance) is unchanged in /compute-cmd')
     STATE['isofit'] = r
     return _clean_json(r)

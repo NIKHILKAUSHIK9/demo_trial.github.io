@@ -53,7 +53,7 @@ Gaia DR3 CSV (VizieR) or DR4 CSV (Gaia Archive)
 [1] Quality cuts -> distance window -> standardise (pmRA, pmDE, Plx) -> Gaussian Mixture Model
    |                                                                  (K by BIC, tightest component = cluster)
    v  members (PMemb >= cutoff)
-[2] IRSA Dust: E(B-V) -> part in front of the cluster -> A_V -> A_G, A_BP, A_RP of each star (colour-dependent) -> de-reddened M_G, (BP-RP)_0
+[2] member table -> IRSA Dust: one E(B-V) per star -> average (you can change it) -> A_V -> A_G, A_BP, A_RP of each star (colour-dependent) -> de-reddened M_G, (BP-RP)_0
    |
    v
 [3] CMD 3.9 (PARSEC) isochrone at logAge, [M/H], A_V, in the passbands of the file (DR3: Gaia EDR3, DR4: Gaia DR4) -> overlay + fit quality
@@ -146,6 +146,7 @@ Stage 1 applies **no** extinction: the member table carries only observed-plane 
 | `POST /api/compute-velocities` | `kinematics.py` | `v = 4.74 mu / plx`, perspective-corrected (Gaia RV), median `v_out` / `v_az` with bootstrap errors, ML `sigma_1D` with an outlier mixture chosen by delta-BIC, virial sigma |
 | `POST /api/compute-dynamics` | `dynamics.py` | Mass-segregation ratio sweep, tidal radius, relaxation time, optional galpy orbit and tail check |
 | `POST /api/fit-isochrone-likelihood` | `extinction_isochrone.py` | Likelihood fit of A_V, DM, equal-mass-binary fraction and outlier fraction; `dust_source` = `sfd` / `bayestar` / `free` |
+| `GET /api/download-irsa` | `api.py` | The filtered member file with the E(B-V) columns IRSA returned for every star |
 | `GET /api/hunt-reffert?name=` | `gmm.py` | Optional literature prefill; never applied automatically |
 
 `/api/run-gmm` also accepts optional `cluster_rule` (`smallest_det` or `closest_to_literature`, with `lit_pm` and `lit_plx`).
@@ -157,11 +158,13 @@ Dust between us and the cluster dims and reddens the stars. The colour excess E(
 
 | Parameter | Default | What it is | How it is used |
 |---|---|---|---|
-| `EBV_MODE` | `center` | `center`: one IRSA query at the cluster centre. `per_star`: one query per 0.05 deg sky cell, then the mean. `fixed`: your own number | gives the mean E(B-V) |
+| `EBV_MODE` (`ebv_mode`) | `irsa_table` | `irsa_table`: the positions of the filtered members are uploaded to IRSA in one table, IRSA returns one E(B-V) per star, the **average** is used for the cluster. `center`: one IRSA query at the cluster centre. `per_star`: one query per 0.05 deg sky cell, every star keeps its own value. `fixed`: your own number | source of E(B-V) |
+| `ebv_override` | none | The number you put in the "E(B-V) used" box (or slider) to fit the curve | replaces the average; the IRSA values stay in the CSV |
+| `IRSA_TABLE_KEYS` | 6 columns | `E_B_V_SFD` (map value at the star), `mean_E_B_V_SFD` (mean within 5 arcmin, the one that is averaged), `stdev_E_B_V_SFD`, and the same three for `SandF` | added to the member CSV |
 | `EBV_FIXED` | none | E(B-V) you supply (mag) | used when mode is `fixed` |
 | `EBV_KEY` | `ext SFD mean` | IRSA column: the SFD value averaged within a 5-arcmin radius of the position (the total dust along the line of sight, an **upper limit** for a nearby cluster) | source of E(B-V) |
 | `AV_PER_EBV` | 2.742 | `A_V / E(B-V)` for SFD maps [8] (3.1 would over-correct SFD by about 13 %) | `A_V = 2.742 x E(B-V)` |
-| `DUST_DISTANCE_CORR` (`dust_distance_corr`) | True | Scale the map value to the dust in front of the cluster | `E(B-V) = E(B-V)_map x [1 - exp(-d abs(sin b) / h)]`; never applied to a typed value |
+| `DUST_DISTANCE_CORR` (`dust_distance_corr`) | False | Optional: scale the map value to the dust in front of the cluster | `E(B-V) = E(B-V)_map x [1 - exp(-d abs(sin b) / h)]`; never applied to a typed or edited value |
 | `DUST_SCALE_HEIGHT_PC` | 125 pc | Scale height `h` of the dust layer [22] | see above |
 | `EXT_LAW` (`ext_law`) | `cmd` | `cmd`: extinction ratios `k = A_band / A_V` that depend on the intrinsic colour and on A_V, fitted to CMD 3.9 (`starnest/ext_law.py`). `fixed`: the constants 0.789, 1.002, 0.589 of the original analysis script | `A_G = k_G A_V`, `A_BP = k_BP A_V`, `A_RP = k_RP A_V`, star by star |
 | `USE_CLUSTER_DM` | True | One distance modulus from the median member parallax | `DM = 5 log10(d_pc) - 5` |
@@ -188,7 +191,22 @@ Derived columns:
 
 With constants, stars and isochrone sat on different scales in the `intrinsic` view, in the masses, in the likelihood fit and in the completeness mass. Against a whole CMD table at A_V = 1 the law is good to 0.003 mag (rms) in G and 0.009 in BP-RP; the constants gave 0.130 and 0.049.
 
-**Why the map value is scaled.** SFD measures all the dust out to the edge of the Galaxy, and a nearby cluster has only part of it in front. The factor is 0.08 for Stock 2 (370 pc, b = -1.6 deg), 0.42 for Ruprecht 147 (305 pc, b = -12.8 deg) and close to 1 for a cluster well above the layer. It describes an average, smooth layer: real clouds can differ by a factor of about 2 near the plane, so compare it with the likelihood fit (`dust_source = free`) or with a literature E(B-V).
+**From the member file to E(B-V).** (1) The GMM writes the filtered member file. (2) "Apply" sends the sky positions of those stars, and nothing else, to the "Upload Table" form of the IRSA dust service (about 0.2 s per star, at most 20 000 stars). (3) The columns IRSA returns are added to the member table: button "Members + IRSA E(B-V) (.csv)". (4) Their average fills the "E(B-V) used" box. (5) Change the box or the slider until the curve fits: the isochrone is reddened again at once, without a new request (within 0.01 mag of CMD at A_V = 1; "Apply" then fetches the CMD version). "Use IRSA average" goes back. A CSV that already has the columns is used without asking IRSA. Table upload is a web form, not part of IRSA's documented program interface: if it fails, the app uses the documented single query at the cluster centre and says so.
+
+**Gaia DR4.** The dust map needs only a position, so it works for DR3 and DR4 files alike. DR3 (epoch 2016.0) and DR4 (2017.5) positions of the same star differ by far less than one map pixel (2.4 arcmin): 13 Ruprecht 147 stars gave identical values for both releases on 29 December 2026.
+
+**The IRSA average is the total dust, not the dust in front of the cluster.** SFD measures all the dust out to the edge of the Galaxy. IRSA values of 29 December 2026 at the cluster centres:
+
+| Cluster | b (deg) | E(B-V) SFD | A_V from IRSA | A_V scaled to the distance | A_V from the CMD or the literature |
+|---|---|---|---|---|---|
+| Ruprecht 147 | -12.8 | 0.129 | 0.35 | 0.15 | 0.34 (fit) |
+| UPK 545 | -10.0 | 0.183 | 0.50 | 0.19 | near 0 (fit), see section 7 |
+| NGC 2910 | -1.2 | 1.805 | 4.95 | 0.90 | 0.75 (fit) |
+| Stock 2 | -1.6 | 1.155 | 3.17 | 0.26 | 0.86 (fit), 0.84 [24] |
+
+The average is a good start for Ruprecht 147 and several times too high close to the Galactic plane. The scaling assumes a smooth dust layer and fails for Ruprecht 147 and Stock 2, so it is off by default. In both cases the likelihood fit decides: "Draw the curve with this E(B-V)" copies its result into the box.
+
+**Two calibrations.** IRSA lists SFD and S&F values; S&F = 0.86 x SFD. `A_V = 2.742 x SFD` and `A_V = 3.1 x S&F` agree within 3 %. The app uses the SFD column with 2.742. A literature E(B-V) is usually on the S&F (true) scale: multiply it by 1.13 before typing it.
 
 **Unreliable colours (`phot_ok`).** Stars with BP > `BP_FAINT_LIMIT` = 20.3 (BP is biased bright there) or, in EDR3 / DR3 files that carry the BP/RP flux excess factor, with `abs(C*)` > 5 sigma [5] are flagged. They stay members and are drawn, but do not enter the fit quality or the likelihood fit.
 
@@ -198,13 +216,13 @@ With constants, stars and isochrone sat on different scales in the `intrinsic` v
 
 | Prior or cut | Rule |
 |---|---|
-| A_V, typed E(B-V) or Bayestar19 | Gaussian, width `AV_PRIOR_SIGMA` = 0.10 mag. Bayestar19 [23] is converted with 0.996, the factor to the SFD scale that `AV_PER_EBV` = 2.742 expects |
+| A_V, E(B-V) typed in mode `fixed`, or Bayestar19 | Gaussian, width `AV_PRIOR_SIGMA` = 0.10 mag. Bayestar19 [23] is converted with 0.996, the factor to the SFD scale that `AV_PER_EBV` = 2.742 expects |
 | A_V, SFD scaled to the distance | Gaussian, width `max(0.10, 0.5 A_V)`, and the total SFD column as a ceiling |
-| A_V, SFD not scaled | no preferred value, only the ceiling |
+| A_V, SFD not scaled (default), also after you changed the value | no preferred value, only the ceiling: a value tuned by eye on the CMD is not independent evidence |
 | Distance modulus | Gaussian around the parallax value; width includes a 0.01 mas parallax systematic (`DM_PRIOR_PLX_SYS_MAS`) |
 | Stars left out (`n_excluded`) | `phot_ok = False`, white dwarfs, and stars with M_G > `ISO_FIT_MG_MAX` = 8 |
 
-The last cut is there because real red dwarfs are 0.04 to 0.14 mag redder in BP-RP than PARSEC v1.2S (measured in Stock 2 and Ruprecht 147); they pulled the A_V of Stock 2 up to 1.14, against 0.86 without them and about 0.84 from spectroscopy (E(B-V) = 0.27 [24]). The fit result is not copied to the plot: type the fitted E(B-V) in mode `fixed` to draw it. `f_bin` counts only pairs of nearly equal mass: a simulated cluster with 50 % binaries gives about 0.18.
+The last cut is there because real red dwarfs are 0.04 to 0.14 mag redder in BP-RP than PARSEC v1.2S (measured in Stock 2 and Ruprecht 147); they pulled the A_V of Stock 2 up to 1.14, against 0.86 without them and about 0.84 from spectroscopy (E(B-V) = 0.27 [24]). The button "Draw the curve with this E(B-V)" puts the result into the plot. `f_bin` counts only pairs of nearly equal mass: a simulated cluster with 50 % binaries gives about 0.18.
 
 **Unconstrained binary fraction (`f_bin_pegged`, `fit_valid`).** `/api/fit-isochrone-likelihood` adds `f_bin_pegged` (`upper` when the fitted `f_bin` >= `F_BIN_PEG_HI` = 0.99, `lower` when <= `F_BIN_PEG_LO` = 0.01, else `null`) and `fit_valid` (`false` only for `upper`). An `f_bin` near 1 means almost every star sits on the equal-mass-binary sequence, which is unphysical: the likelihood then has no information on A_V, age or distance (Haffner 14: BIC keeps falling to the edge of the age grid with `f_bin` = 1). Treat such a fit as not constrained. The flag never alters the fit. The same response carries `av_pegged` (`lower` / `upper` / `null`): `A_V` within `AV_PEG_TOL` = 0.01 mag of its bound (`AV_BOUNDS` = 0 to 5). Then the bound or the dust-map prior, not the CMD, set `A_V` and the isochrone distance (NGC 2910: SFD prior 5.03 against an upper bound of 5.0). It also never alters the fit.
 
@@ -302,7 +320,7 @@ Outputs: x, y, z, distance and `e_Plx/Plx` per star; the residual proper motion 
 |---|---|---|---|
 | Gaia Archive | https://gea.esac.esa.int/archive/ | Source of a DR4 input CSV | before the app, by you |
 | Gaia DR3 via VizieR [1], [2], [6] | https://vizier.cds.unistra.fr (catalogue `I/355/gaiadr3`) | Source of the input CSV (cone search around the cluster) | before the app, by you |
-| IRSA Dust (SFD) [7], [8] | https://irsa.ipac.caltech.edu/applications/DUST/ (`nph-dust`) | E(B-V) at the cluster position | stage 2 (internet) |
+| IRSA Dust (SFD) [7], [8] | https://irsa.ipac.caltech.edu/applications/DUST/ ("Upload Table" form; `nph-dust` for one position) | E(B-V) of every member star, or at the cluster centre | stage 2 (internet) |
 | CMD 3.9, PARSEC isochrones [10], [11] | https://stev.oapd.inaf.it/cgi-bin/cmd | Isochrone in Gaia EDR3 (= DR3) or Gaia DR4 photometry | stage 3 (internet) |
 | Streamlit Community Cloud | https://streamlit.io | Hosting of the public app | online use |
 | Front-end libraries (CDN) | Tailwind CSS (`cdn.tailwindcss.com`), Plotly.js 2.27 (`cdn.plot.ly`), GSAP 3.12 and Font Awesome 6.5 (`cdnjs.cloudflare.com`), Google Fonts (Inter) | Page style, plots, animation, icons | whenever the page loads (internet) |
@@ -366,7 +384,7 @@ Stage 2-3 functions (`apply_extinction`, `get_parsec`, `fit_quality`) are in `st
 ## 7. Limitations and assumptions
 
 - The membership is a three-dimensional Gaussian mixture; with a wide distance window the member list can contain field stars. Always inspect the distance distribution of the members.
-- `ext SFD mean` is the total dust along the line of sight. The factor that scales it to the cluster distance assumes a smooth exponential layer; at low latitude it can be wrong by a factor of about 2.
+- The IRSA E(B-V) is the total dust along the line of sight: an upper limit for the cluster. The optional factor that scales it to the cluster distance assumes a smooth layer and can be wrong by a factor of 2 to 3.
 - One A_V is used for the whole isochrone: differential reddening across the cluster is not modelled and widens the sequence.
 - Red dwarfs (M_G > 8) are 0.04 to 0.14 mag redder than PARSEC v1.2S, so their overlay and photometric masses are less reliable. For Stock 2 the fitted distance modulus is about 0.17 mag below the parallax value; the cause is not known (age, [M/H] or differential reddening are candidates).
 - The mass function counts unresolved binaries as single stars, while Salpeter, Kroupa and Chabrier describe individual stars; this makes the observed slope look shallower at low mass.

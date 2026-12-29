@@ -18,7 +18,7 @@ EXAMPLE config.yaml
   output_dir: starnest_output
   defaults:
     gmm:  {ruwe_max: 1.6, cutoff: 0.5}
-    cmd:  {ebv_mode: center, allow_network: true, iso_extinction: reddened, photsys: auto}
+    cmd:  {ebv_mode: irsa_table, allow_network: true, iso_extinction: reddened, photsys: auto}
     imf:  {method: mle}
   clusters:
     - name: UPK_545

@@ -85,10 +85,10 @@ def test_map_value_is_scaled_and_typed_value_is_not(monkeypatch):
     assert d['A_G'].iloc[0] > d['A_G'].iloc[-1]                          # the blue star is dimmed more than the red one
     _, info = EXT.get_ebv_info(_members(), 'fixed', 0.4)
     monkeypatch.setattr(EXT, 'get_ebv_info', lambda df, *a, **k: (np.full(len(df), 0.4), {**info, 'mode': 'center'}))
-    d, meta = EXT.apply_extinction(_members(dec=60.0), 'center')         # 200 pc, b = 57 deg
+    d, meta = EXT.apply_extinction(_members(dec=60.0), 'center', distance_corr=True)         # 200 pc, b = 57 deg
     f = EXT.dust_factor(meta['d_pc'], meta['gal_b_deg'])
     assert meta['dust_corrected'] and 0.5 < f < 0.9 and d['E_BV'].mean() == pytest.approx(0.4 * f) and meta['E_BV_map'] == pytest.approx(0.4)
-    _, total = EXT.apply_extinction(_members(dec=60.0), 'center', distance_corr=False)
+    _, total = EXT.apply_extinction(_members(dec=60.0), 'center')        # default: the map value as it is
     assert total['E_BV_mean'] == pytest.approx(0.4) and total['dust_factor'] == 1.0
 
 

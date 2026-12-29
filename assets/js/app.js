@@ -759,6 +759,15 @@
       const ra = rows.map(r => getVal(r, BNET_CFG.RA_KEYS)), de = rows.map(r => getVal(r, BNET_CFG.DE_KEYS));
       const fin = a => a.filter(Number.isFinite);
       if (!fin(ra).length || !fin(de).length) throw new Error('No RA/Dec columns in the members file: IRSA needs coordinates.');
+      if (mode === 'irsa_table') {                    // the table upload needs the Python back end (IRSA sends no cross-origin permission); a file that already has the columns works
+        const K = 'mean_E_B_V_SFD', v = rows.map(r => getVal(r, [K])), ok = fin(v);
+        if (!ok.length) {
+          if (cacheOnly) throw new NetworkNotAllowed('no IRSA columns in the file');
+          throw new NetBlockedError(`the star-by-star IRSA upload works only with the Python back end. Upload a member file that has the column ${K}, or type an E(B-V)`);
+        }
+        const mean = ok.reduce((a, b) => a + b, 0) / ok.length;
+        return { values: rows.map(() => mean), stars: ok, queries: 0, failed: v.length - ok.length, source: 'file' };
+      }
       if (mode === 'center') {
         const cell = bnetCell(raMedian(ra), medianOf(fin(de)));
         const had = BNET.irsa.has(cell.join(','));
@@ -1159,7 +1168,7 @@
         if (!(params.age >= STARNEST_LOGAGE_FLOOR)) {
           throw new Error(`logAge ${params.age} below PARSEC floor ${STARNEST_LOGAGE_FLOOR}`);
         }
-        const mode = params.ebv_mode || 'center';
+        const mode = params.ebv_mode || 'irsa_table';
         const handling = params.iso_extinction || 'reddened';
         if (handling !== 'reddened' && handling !== 'intrinsic') throw new Error(`iso_extinction must be 'reddened' or 'intrinsic', got '${handling}'`);
         const allowNet = params.allow_network !== false;        // false = automatic refresh: cached IRSA / PARSEC values only, nothing is requested
@@ -1176,14 +1185,18 @@
 
         // ---- step 2: E(B-V) from IRSA (direct browser fetch), else the typed value ----
         const ebvTyped = typedGiven ? Number(params.ebv) : NaN;
-        let irsaVals = null;
+        const ebvOver = params.ebv_override !== null && params.ebv_override !== undefined && params.ebv_override !== '' ? Number(params.ebv_override) : NaN;   // the user's own number instead of the IRSA average
+        let irsaVals = null, irsaMean = NaN;
         if (mode === 'fixed') {
           wf.irsa = { state: 'manual', mode };
         } else {
           try {
             const r = await bnetEbv(rows, mode, !allowNet);
             irsaVals = r.values;
-            wf.irsa = { state: 'done', mode, queries: r.queries, failed: r.failed, dropped_stars: 0 };
+            const st = (r.stars || r.values).filter(Number.isFinite);
+            irsaMean = st.reduce((a, b) => a + b, 0) / st.length;
+            wf.irsa = { state: 'done', mode, queries: r.queries, failed: r.failed, dropped_stars: 0, source: r.source || null, average: irsaMean, n: st.length, min: Math.min(...st), max: Math.max(...st), edited: Number.isFinite(ebvOver) };
+            if (Number.isFinite(ebvOver)) irsaVals = rows.map(() => ebvOver);
           } catch (e) {
             if (e instanceof NetworkNotAllowed) {
               if (!typedGiven) throw new Error('Press "Apply Extinction & Fetch PARSEC" to query IRSA (or choose mode fixed and type an E(B-V)).');
@@ -1208,7 +1221,7 @@
         const phot = bnetResolvePhotsys(params.photsys, srcName === 'members_latest.csv' ? relNow : null, Object.keys(rows[0] || {}));
         if (phot.warn) notes.push('WARNING: ' + phot.warn);
         const raC = raMedian(rows.map(r => getVal(r, BNET_CFG.RA_KEYS))), deC = medianOf(rows.map(r => getVal(r, BNET_CFG.DE_KEYS)).filter(Number.isFinite));
-        const dustCorr = !!irsaVals && params.dust_distance_corr !== false && Number.isFinite(raC) && Number.isFinite(deC);
+        const dustCorr = !!irsaVals && !Number.isFinite(ebvOver) && params.dust_distance_corr === true && Number.isFinite(raC) && Number.isFinite(deC);
         const dustFac = dustCorr ? dustFactor(dPc, raC, deC) : 1;         // SFD = total column; keep the part in front of the cluster
 
         const enriched = rows.map((r, idx) => {
@@ -1265,7 +1278,7 @@
         const eStd = Math.sqrt(eList.reduce((a, v) => a + (v - eMean) ** 2, 0) / eList.length);
         const avMean = STARNEST_AV_PER_EBV * eMean;
         wf.extinction = { E_BV_mean: eMean, E_BV_std: eStd, A_V_mean: avMean, A_G: medianOf(enriched.map(r => r.A_G)), A_BP: medianOf(enriched.map(r => r.A_BP)),
-                          A_RP: medianOf(enriched.map(r => r.A_RP)), ext_law: 'cmd', E_BV_map: eMean / dustFac, dust_factor: dustFac, dust_corrected: dustCorr, AV_PER_EBV: STARNEST_AV_PER_EBV, DM: clusterDm, d_pc: dPc };
+                          A_RP: medianOf(enriched.map(r => r.A_RP)), ext_law: 'cmd', E_BV_map: Number.isFinite(irsaMean) ? irsaMean : eMean / dustFac, dust_factor: dustFac, dust_corrected: dustCorr, AV_PER_EBV: STARNEST_AV_PER_EBV, DM: clusterDm, d_pc: dPc };
 
         // ---- step 4: PARSEC from CMD 3.9 (direct browser fetch); the MEAN A_V is forwarded ----
         const avSend = handling === 'reddened' ? Number(avMean.toFixed(3)) : 0.0;
@@ -2049,6 +2062,7 @@
         window.gmmFilteredFileName = 'members_latest.csv';   // raw upload name (rawFileName) is left untouched
         showToast(`StarNest GMM complete (K=${data.stats.k})! Extracted ${data.stats.members} cluster members.`, 'success');
 
+        ebvReset();
         window._lastCmdMeta = null;            // so a previous cluster's "isochrone done" cannot decide for this one
         await computeCMDPlot();
         await computeKinematicsPlots();
@@ -2347,7 +2361,7 @@
         return;
       }
       const ir = wf.irsa || {}, ex = wf.extinction || {}, pa = wf.parsec || {}, ft = wf.fit || {};
-      if (ir.state === 'done') set(2, ir.failed ? 'warn' : 'done', `E(B-V) used ${f(ex.E_BV_mean, 4)} &plusmn; ${f(ex.E_BV_std, 4)}<br>${ir.queries} IRSA call(s)${ir.failed ? `, ${ir.failed} failed (${ir.dropped_stars} stars dropped)` : ''}`);
+      if (ir.state === 'done') set(2, ir.failed ? 'warn' : 'done', `IRSA average ${f(ir.average, 4)}${ir.n > 1 && ir.max > ir.min ? ` (${ir.n} stars, ${f(ir.min)} to ${f(ir.max)})` : ''}<br>${ir.edited ? `<b>changed by you: ${f(ex.E_BV_mean, 4)}</b>` : `used ${f(ex.E_BV_mean, 4)}`}<br>${ir.source === 'upload' ? 'member table uploaded' : ir.source === 'cache' ? 'values already fetched' : ir.source === 'file' ? 'values from your file' : `${ir.queries} IRSA call(s)`}${ir.failed ? `, ${ir.failed} failed (${ir.dropped_stars} stars dropped)` : ''}`);
       else if (ir.state === 'manual') set(2, 'done', `typed E(B-V) ${f(ex.E_BV_mean, 4)}<br>IRSA not used (fixed)`);
       else if (ir.state === 'failed') set(2, 'failed', `<span class="text-red-300">${escapeHTML(String(ir.error || 'failed')).slice(0, 400)}</span><br>typed E(B-V) ${f(ex.E_BV_mean, 4)} used instead`);
       else set(2, 'pending', 'not queried yet<br>press Apply');
@@ -2454,6 +2468,33 @@
       }), PLOTLY_CONFIG);
     }
 
+    // E(B-V) box and slider. average = what IRSA returned for the current stars; edited = the user changed it to fit the curve.
+    const EBV_UI = { average: null, edited: false };
+    function ebvShow(v) {
+      const box = document.getElementById('input-ebv'), sl = document.getElementById('input-ebv-slider');
+      if (!Number.isFinite(v)) return;
+      box.value = Number(v.toFixed(4));
+      sl.max = Math.max(0.5, Math.ceil(20 * Math.max(v, EBV_UI.average || 0)) / 20 + 0.1).toFixed(2); sl.value = v;
+      document.getElementById('input-av').value = (STARNEST_AV_PER_EBV * v).toFixed(3);
+    }
+    function ebvNote(ir) {
+      const note = document.getElementById('ebv-source-note'), btn = document.getElementById('btn-ebv-average'), fixed = document.getElementById('input-ebv-mode').value === 'fixed';
+      if (fixed) note.textContent = 'Typed value, IRSA not used.';
+      else if (EBV_UI.average === null) note.textContent = 'Typed start value. Press Apply to get the IRSA average.';
+      else {
+        const many = ir && ir.n > 1 && ir.max > ir.min ? ` of ${ir.n} stars (${ir.min.toFixed(3)} to ${ir.max.toFixed(3)})` : '';
+        note.textContent = `${EBV_UI.edited ? 'Changed by you. ' : ''}IRSA average ${EBV_UI.average.toFixed(4)}${many}`;
+      }
+      btn.classList.toggle('hidden', fixed || !EBV_UI.edited || EBV_UI.average === null);
+    }
+    function ebvReset() { EBV_UI.average = null; EBV_UI.edited = false; ebvNote(null); }      // new member list: forget the old cluster's value
+    // Use a given E(B-V) (e.g. the one of the likelihood fit) for the curve; called by panels.js too
+    window.starnestUseEbv = async v => {
+      const m = document.getElementById('input-ebv-mode');
+      if (m.value !== 'fixed') EBV_UI.edited = true;
+      ebvShow(v); await computeCMDPlot();
+    };
+
     async function computeCMDPlot(opts = {}) {
       const userClick = !!(opts && opts.user === true);   // only the Apply button may query IRSA / PARSEC; every other trigger is cache-only
       const targetFile = getTaskFilename('isochrone');
@@ -2470,6 +2511,7 @@
 
       const progressWrap = document.getElementById('per-star-warning');
       const progressBar = document.getElementById('per-star-progress-bar');
+      if (userClick && ebvMode === 'irsa_table') showToast('Uploading the member positions to IRSA (about 0.2 s per star), then fetching the isochrone.', 'info');
       if (ebvMode === 'per_star' && progressWrap && progressBar) {
         progressWrap.classList.remove('hidden');
         progressBar.style.width = '35%';
@@ -2479,6 +2521,7 @@
         members_filename: targetFile,
         ebv_mode: ebvMode,
         ebv: Number.isFinite(ebvInput) ? ebvInput : null,
+        ebv_override: ebvMode !== 'fixed' && EBV_UI.edited && Number.isFinite(ebvInput) ? ebvInput : null,
         plx_zp: parseFloat(document.getElementById('input-iso-plxzp').value) || 0.0,
         use_cluster_dm: document.getElementById('input-use-cluster-dm').checked,
         dist_mod: parseFloat(document.getElementById('input-dist-mod').value) || 7.66,
@@ -2501,6 +2544,12 @@
 
         if (progressBar) progressBar.style.width = '100%';
         window._lastCmdMeta = data.meta;               // read by assets/js/panels.js (isochrone provenance banner)
+        const wfIr = data.meta && data.meta.workflow && data.meta.workflow.irsa;
+        if (wfIr && wfIr.state === 'done') {
+          EBV_UI.average = Number(wfIr.average);
+          if (!EBV_UI.edited) ebvShow(Number(data.meta.E_BV_mean));       // start value of the box = what IRSA gave
+        }
+        ebvNote(wfIr);
         renderIsoWorkflow(data.meta, params);
 
         // Update Stage 2 Metadata & frac_colour_ok warning (< 0.9)
@@ -2519,7 +2568,7 @@
           const warnBox = document.getElementById('iso-colour-warning');
           const warnTxt = document.getElementById('iso-colour-warning-text');
           if (fracOk < 0.9) {
-            warnTxt.textContent = `Only ${(fracOk * 100).toFixed(1)}% of member stars fall within the plausible intrinsic colour range (-0.8 ≤ (BP-RP)₀ ≤ 5.0). The E(B-V) is probably too high for this cluster. Switch E(B-V) Mode to 'fixed' and enter a lower manual E(B-V).`;
+            warnTxt.textContent = `Only ${(fracOk * 100).toFixed(1)}% of member stars fall within the plausible intrinsic colour range (-0.8 ≤ (BP-RP)₀ ≤ 5.0). The E(B-V) is probably too high for this cluster. Lower the E(B-V) box until the curve fits.`;
             warnBox.classList.remove('hidden');
           } else {
             warnBox.classList.add('hidden');
@@ -2531,7 +2580,7 @@
           showToast(data.meta.note, 'warning');
         }
         const isoSrc = (data.isochrone && data.isochrone.source) || 'parsec';
-        const isoLabel = isoSrc === 'parsec' ? `PARSEC Gaia DR3 (logAge = ${params.age}, [M/H] = ${params.metallicity}, A_V = ${Number((data.meta && data.meta.A_V_sent) || 0).toFixed(3)})`
+        const isoLabel = isoSrc === 'parsec' ? `PARSEC ${(data.meta && data.meta.photsys) === 'gaiaDR4' ? 'Gaia DR4' : 'Gaia DR3'} (logAge = ${params.age}, [M/H] = ${params.metallicity}, A_V = ${Number((data.meta && data.meta.A_V_sent) || 0).toFixed(3)})`
           : isoSrc === 'custom' ? 'Uploaded isochrone'
           : 'Analytic placeholder (NOT PARSEC)';
         window._isoCmd = { data, params, isoSrc, isoLabel, space: (data.meta && data.meta.plot_space) || 'intrinsic' };      // cached so the checkboxes can re-filter without a recompute
@@ -3172,6 +3221,7 @@
 
         taskSources[task].mode = 'custom';
         taskSources[task].customFile = storedKey;
+        if (task === 'isochrone') ebvReset();
         taskSources[task].customLabel = file.name;
         showToast(`Loaded custom file "${file.name}" (${rows.length} stars) for ${task.toUpperCase()}.`, 'success');
         return { storedKey, rows };
@@ -3344,11 +3394,26 @@
       document.getElementById('input-ebv-mode').addEventListener('change', (e) => {
         const mode = e.target.value;
         document.getElementById('per-star-warning').classList.toggle('hidden', mode !== 'per_star');
+        EBV_UI.edited = false; ebvNote(null);
         if (getTaskFilename('isochrone')) computeCMDPlot();
       });
       document.getElementById('input-ebv').addEventListener('input', (e) => {
         const v = parseFloat(e.target.value);
         document.getElementById('input-av').value = Number.isFinite(v) ? (STARNEST_AV_PER_EBV * v).toFixed(3) : '';
+        if (Number.isFinite(v)) document.getElementById('input-ebv-slider').value = v;
+        EBV_UI.edited = document.getElementById('input-ebv-mode').value !== 'fixed' && EBV_UI.average !== null;
+      });
+      const ebvSl = document.getElementById('input-ebv-slider');
+      ebvSl.addEventListener('input', () => {                    // while dragging: numbers only; the curve is redrawn on release
+        document.getElementById('input-ebv').value = ebvSl.value;
+        document.getElementById('input-av').value = (STARNEST_AV_PER_EBV * Number(ebvSl.value)).toFixed(3);
+        EBV_UI.edited = document.getElementById('input-ebv-mode').value !== 'fixed' && EBV_UI.average !== null;
+      });
+      ebvSl.addEventListener('change', () => { if (getTaskFilename('isochrone')) computeCMDPlot(); });
+      document.getElementById('btn-ebv-average').addEventListener('click', () => { EBV_UI.edited = false; computeCMDPlot(); });
+      document.getElementById('btn-download-irsa-csv').addEventListener('click', () => {
+        if (localStore.engine === 'python') apiOpen('/download-irsa');
+        else showToast('The IRSA columns need the Python back end.', 'warning');
       });
       ['input-dist-mod', 'input-age', 'input-metallicity', 'input-ebv', 'input-iso-plxzp', 'input-use-cluster-dm'].forEach(id => {
         const el = document.getElementById(id);

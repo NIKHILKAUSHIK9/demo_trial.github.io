@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 # ===================== GLOBAL CONFIGURATION =====================
 GMM_OPTIMIZERS = ('colab', 'converged')                 # gmm.OPTIMIZER
 CLUSTER_RULES = ('smallest_det', 'closest_to_literature')   # gmm.CLUSTER_RULE
-EBV_MODES = ('center', 'fixed', 'per_star')             # /compute-cmd E(B-V) source
+EBV_MODES = ('irsa_table', 'center', 'fixed', 'per_star')             # /compute-cmd E(B-V) source
 ISO_EXTINCTION = ('reddened', 'intrinsic')              # where extinction is applied once
 KIN3D_MODES = ('precision', 'shrink', 'raw')            # kinematics.KIN3D_MODE
 KIN3D_FRAMES = ('galactic', 'icrs')                     # kinematics.KIN3D_FRAME
@@ -67,8 +67,9 @@ class ComputeCmdReq(_Req):
     members_filename: str = Field(min_length=1)
     age: float = Field(ge=0, le=11)                      # log10(age / yr); the PARSEC floor message is raised by the route
     metallicity: Optional[float] = Field(None, ge=-2.5, le=1.0)
-    ebv_mode: Optional[Literal['center', 'fixed', 'per_star']] = None
+    ebv_mode: Optional[Literal['irsa_table', 'center', 'fixed', 'per_star']] = None        # None = extinction_isochrone.EBV_MODE ('irsa_table')
     ebv: Optional[float] = Field(None, ge=0, le=20)
+    ebv_override: Optional[float] = Field(None, ge=0, le=20)     # IRSA modes: use this E(B-V) instead of the IRSA average (which stays in the reply and in the CSV)
     iso_extinction: Optional[Literal['reddened', 'intrinsic']] = None
     photsys: Optional[Literal['auto', 'gaiaEDR3', 'gaiaDR4']] = None     # None / 'auto' = passbands of the file's Gaia release
     ext_law: Optional[Literal['cmd', 'fixed']] = None            # None = ext_law.EXT_LAW ('cmd': colour-dependent; 'fixed': reference-code constants)

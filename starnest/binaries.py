@@ -210,22 +210,23 @@ def wd_mass(alpha: float, n_fit: int, m_min: float, m_max: float, m_turnoff: flo
     return float(trapezoid(a * m ** (-alpha) * ifmr_cummings2018(m), m))
 
 
-def cluster_mass(table: pd.DataFrame, mle: dict, m_turnoff: float, f_bin: float = F_BIN, floor: float = M_UNSEEN_FLOOR) -> dict:
-    """Total cluster mass M_T = M_obs + M_unseen (1 + f_bin q_mean) + M_WD.
+def cluster_mass(table: pd.DataFrame, mle: dict, m_turnoff: float, f_bin: float = F_BIN, floor: float = M_UNSEEN_FLOOR,
+                 m_evolved: float = 0.0) -> dict:
+    """Total cluster mass M_T = M_obs + M_unseen (1 + f_bin q_mean) + M_WD (M_obs includes m_evolved, the mass of observed giants).
     TERMINOLOGY: table = assign_masses output (observed members); mle = imf.mle_slope dict (alpha, m_min, m_max, n); m_turnoff = most massive
     star still on the main sequence (Msun); q_mean = mean mass ratio of the observed binaries; M_obs = sum of primary AND companion masses
     of the observed systems (companions are real mass even though unresolved).
     WORKFLOW: 1) M_obs; 2) M_unseen from the fitted MF; 3) companions of unseen stars: x(1 + f_bin q_mean); 4) M_WD; 5) sum.
     The unseen and WD terms are model extrapolations: treat M_T as an estimate with a large systematic error."""
     m1, m2 = table['MC_Mass'].fillna(0.0), table['MC_CompMass'].fillna(0.0)
-    m_obs = float((m1 + m2).sum())
+    m_obs = float((m1 + m2).sum()) + float(m_evolved)
     q_mean = float(table.loc[table['is_binary'], 'q'].mean()) if table['is_binary'].any() else 0.0
     m_un, n_un = _unseen(mle['alpha'], mle['n'], mle['m_min'], mle['m_max'], floor)
     seen = m1[(m1 >= floor) & (m1 < mle['m_min'])]                   # observed below m_min: already in M_obs, do not count twice
     m_un, n_un = max(0.0, m_un - float(seen.sum())), max(0.0, n_un - len(seen))
     m_wd = wd_mass(mle['alpha'], mle['n'], mle['m_min'], mle['m_max'], m_turnoff)
     m_t = m_obs + m_un * (1.0 + f_bin * q_mean) + m_wd
-    return dict(M_T=float(m_t), M_obs=m_obs, M_unseen=m_un, N_unseen=float(n_un), M_WD=m_wd, q_mean=q_mean, f_bin=f_bin,
+    return dict(M_T=float(m_t), M_obs=m_obs, M_unseen=m_un, N_unseen=float(n_un), M_WD=m_wd, M_evolved=float(m_evolved), q_mean=q_mean, f_bin=f_bin,
                 n_binary=int(table['is_binary'].sum()), n_stars=int(len(table)),
                 observed_binary_fraction=float(table['is_binary'].mean()) if len(table) else float('nan'))
 

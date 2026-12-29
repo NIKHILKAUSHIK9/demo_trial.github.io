@@ -53,7 +53,7 @@ Gaia DR3 CSV (VizieR) or DR4 CSV (Gaia Archive)
 [1] Quality cuts -> distance window -> standardise (pmRA, pmDE, Plx) -> Gaussian Mixture Model
    |                                                                  (K by BIC, tightest component = cluster)
    v  members (PMemb >= cutoff)
-[2] IRSA Dust: E(B-V) -> A_V -> A_G, A_BP, A_RP -> de-reddened M_G, (BP-RP)_0
+[2] IRSA Dust: E(B-V) -> part in front of the cluster -> A_V -> A_G, A_BP, A_RP of each star (colour-dependent) -> de-reddened M_G, (BP-RP)_0
    |
    v
 [3] CMD 3.9 (PARSEC) isochrone at logAge, [M/H], A_V, in the passbands of the file (DR3: Gaia EDR3, DR4: Gaia DR4) -> overlay + fit quality
@@ -151,7 +151,7 @@ Stage 1 applies **no** extinction: the member table carries only observed-plane 
 `/api/run-gmm` also accepts optional `cluster_rule` (`smallest_det` or `closest_to_literature`, with `lit_pm` and `lit_plx`).
 Everything that needs an isochrone (binaries, dynamics, isochrone fit) requires the "Apply Extinction & Fetch PARSEC" step first.
 
-### 3.2 Stage 2: extinction (`extinction_isochrone.py`)
+### 3.2 Stage 2: extinction (`extinction_isochrone.py`, `ext_law.py`)
 
 Dust between us and the cluster dims and reddens the stars. The colour excess E(B-V) is read from the SFD dust map [7] through IRSA (see section 4).
 
@@ -159,9 +159,11 @@ Dust between us and the cluster dims and reddens the stars. The colour excess E(
 |---|---|---|---|
 | `EBV_MODE` | `center` | `center`: one IRSA query at the cluster centre. `per_star`: one query per 0.05 deg sky cell, then the mean. `fixed`: your own number | gives the mean E(B-V) |
 | `EBV_FIXED` | none | E(B-V) you supply (mag) | used when mode is `fixed` |
-| `EBV_KEY` | `ext SFD mean` | IRSA column: the SFD value averaged over a region of a few degrees around the position (the total dust along the line of sight, an **upper limit** for a nearby cluster) | source of E(B-V) |
+| `EBV_KEY` | `ext SFD mean` | IRSA column: the SFD value averaged within a 5-arcmin radius of the position (the total dust along the line of sight, an **upper limit** for a nearby cluster) | source of E(B-V) |
 | `AV_PER_EBV` | 2.742 | `A_V / E(B-V)` for SFD maps [8] (3.1 would over-correct SFD by about 13 %) | `A_V = 2.742 x E(B-V)` |
-| `AG_AV`, `ABP_AV`, `ARP_AV` | 0.789, 1.002, 0.589 | Gaia-band to V-band extinction ratios, fixed (values of the original analysis script, not recomputed) | `A_G = 0.789 A_V`, `A_BP = 1.002 A_V`, `A_RP = 0.589 A_V` |
+| `DUST_DISTANCE_CORR` (`dust_distance_corr`) | True | Scale the map value to the dust in front of the cluster | `E(B-V) = E(B-V)_map x [1 - exp(-d abs(sin b) / h)]`; never applied to a typed value |
+| `DUST_SCALE_HEIGHT_PC` | 125 pc | Scale height `h` of the dust layer [22] | see above |
+| `EXT_LAW` (`ext_law`) | `cmd` | `cmd`: extinction ratios `k = A_band / A_V` that depend on the intrinsic colour and on A_V, fitted to CMD 3.9 (`starnest/ext_law.py`). `fixed`: the constants 0.789, 1.002, 0.589 of the original analysis script | `A_G = k_G A_V`, `A_BP = k_BP A_V`, `A_RP = k_RP A_V`, star by star |
 | `USE_CLUSTER_DM` | True | One distance modulus from the median member parallax | `DM = 5 log10(d_pc) - 5` |
 | `IRSA_ROUND_DEG`, `IRSA_MAX_QUERIES` | 0.05 deg, 150 | Sky-cell size and query budget for `per_star` | stars in one cell share one IRSA call |
 | `BPRP0_RANGE` | (-0.8, 5.0) | Plausible intrinsic BP-RP | outside it the star is flagged `bprp_corr_ok = False` (over-correction) |
@@ -174,7 +176,35 @@ Derived columns:
 | `bp_rp_corr` | `(BP - A_BP) - (RP - A_RP)` (intrinsic colour) |
 | `M_G_obs`, `bp_rp_obs` | `G - DM` and observed `BP - RP` (not de-reddened) |
 
-**Low Galactic latitude warning (`dust_warning`).** The SFD value is the *total* Galactic dust column, an upper limit for a cluster inside the dust layer. At |b| < 5 deg it can exceed the cluster's own reddening several-fold: for NGC 2910 (b = -1.2 deg) SFD gives A_V = 5.0 while the CMD itself prefers about 0.75 (E(B-V) 0.27 against a literature 0.22). When E(B-V) comes from SFD and |b| < `DUST_WARN_B_DEG` (5), `/api/compute-cmd` (`meta.dust_warning`, also appended to `meta.note`) and `/api/fit-isochrone-likelihood` (`dust_warning`, only for `dust_source = sfd`) return a warning string; otherwise the field is `null`. No number changes. In that regime absolute masses, A_G and the isochrone distance are unreliable: type an E(B-V) or use `dust_source = free`, and read mass-function slopes as relative (DR3 against DR4), not absolute. Bayestar19 cannot help south of Dec about -30 deg.
+**Why the extinction ratios depend on colour.** The Gaia bands are very wide, so dust takes more light from a blue star than from a red one. CMD reddens its isochrones star by star; the constants used before are right only near `(BP-RP)_0` = 1.4. At A_V = 1:
+
+| `(BP-RP)_0` | A_G (CMD) | A_G (`cmd` law) | A_G (constant) |
+|---|---|---|---|
+| -0.21 (B star) | 0.993 | 0.992 | 0.789 |
+| 0.40 (F star) | 0.906 | 0.906 | 0.789 |
+| 1.31 (K dwarf) | 0.788 | 0.792 | 0.789 |
+| 2.24 (M dwarf) | 0.699 | 0.701 | 0.789 |
+| 3.85 (late M dwarf) | 0.612 | 0.602 | 0.789 |
+
+With constants, stars and isochrone sat on different scales in the `intrinsic` view, in the masses, in the likelihood fit and in the completeness mass. Against a whole CMD table at A_V = 1 the law is good to 0.003 mag (rms) in G and 0.009 in BP-RP; the constants gave 0.130 and 0.049.
+
+**Why the map value is scaled.** SFD measures all the dust out to the edge of the Galaxy, and a nearby cluster has only part of it in front. The factor is 0.08 for Stock 2 (370 pc, b = -1.6 deg), 0.42 for Ruprecht 147 (305 pc, b = -12.8 deg) and close to 1 for a cluster well above the layer. It describes an average, smooth layer: real clouds can differ by a factor of about 2 near the plane, so compare it with the likelihood fit (`dust_source = free`) or with a literature E(B-V).
+
+**Unreliable colours (`phot_ok`).** Stars with BP > `BP_FAINT_LIMIT` = 20.3 (BP is biased bright there) or, in EDR3 / DR3 files that carry the BP/RP flux excess factor, with `abs(C*)` > 5 sigma [5] are flagged. They stay members and are drawn, but do not enter the fit quality or the likelihood fit.
+
+**Low Galactic latitude warning (`dust_warning`).** The SFD value is the *total* Galactic dust column, an upper limit for a cluster inside the dust layer. At |b| < 5 deg it can exceed the cluster's own reddening several-fold: for NGC 2910 (b = -1.2 deg) SFD gives A_V = 5.0 while the CMD itself prefers about 0.75 (E(B-V) 0.27 against a literature 0.22). When E(B-V) comes from SFD and |b| < `DUST_WARN_B_DEG` (5), `/api/compute-cmd` (`meta.dust_warning`, also appended to `meta.note`) and `/api/fit-isochrone-likelihood` (`dust_warning`, only for `dust_source = sfd`) return a warning string, also when the value was scaled to the cluster distance; otherwise the field is `null`. No number changes. In that regime absolute masses, A_G and the isochrone distance are unreliable: type an E(B-V) or use `dust_source = free`, and read mass-function slopes as relative (DR3 against DR4), not absolute. Bayestar19 cannot help south of Dec about -30 deg.
+
+**Likelihood fit: what it assumes.** The model is the reddened isochrone plus an equal-mass-binary sequence (0.75 mag brighter) plus uniform outliers.
+
+| Prior or cut | Rule |
+|---|---|
+| A_V, typed E(B-V) or Bayestar19 | Gaussian, width `AV_PRIOR_SIGMA` = 0.10 mag. Bayestar19 [23] is converted with 0.996, the factor to the SFD scale that `AV_PER_EBV` = 2.742 expects |
+| A_V, SFD scaled to the distance | Gaussian, width `max(0.10, 0.5 A_V)`, and the total SFD column as a ceiling |
+| A_V, SFD not scaled | no preferred value, only the ceiling |
+| Distance modulus | Gaussian around the parallax value; width includes a 0.01 mas parallax systematic (`DM_PRIOR_PLX_SYS_MAS`) |
+| Stars left out (`n_excluded`) | `phot_ok = False`, white dwarfs, and stars with M_G > `ISO_FIT_MG_MAX` = 8 |
+
+The last cut is there because real red dwarfs are 0.04 to 0.14 mag redder in BP-RP than PARSEC v1.2S (measured in Stock 2 and Ruprecht 147); they pulled the A_V of Stock 2 up to 1.14, against 0.86 without them and about 0.84 from spectroscopy (E(B-V) = 0.27 [24]). The fit result is not copied to the plot: type the fitted E(B-V) in mode `fixed` to draw it. `f_bin` counts only pairs of nearly equal mass: a simulated cluster with 50 % binaries gives about 0.18.
 
 **Unconstrained binary fraction (`f_bin_pegged`, `fit_valid`).** `/api/fit-isochrone-likelihood` adds `f_bin_pegged` (`upper` when the fitted `f_bin` >= `F_BIN_PEG_HI` = 0.99, `lower` when <= `F_BIN_PEG_LO` = 0.01, else `null`) and `fit_valid` (`false` only for `upper`). An `f_bin` near 1 means almost every star sits on the equal-mass-binary sequence, which is unphysical: the likelihood then has no information on A_V, age or distance (Haffner 14: BIC keeps falling to the edge of the age grid with `f_bin` = 1). Treat such a fit as not constrained. The flag never alters the fit. The same response carries `av_pegged` (`lower` / `upper` / `null`): `A_V` within `AV_PEG_TOL` = 0.01 mag of its bound (`AV_BOUNDS` = 0 to 5). Then the bound or the dust-map prior, not the CMD, set `A_V` and the isochrone distance (NGC 2910: SFD prior 5.03 against an upper bound of 5.0). It also never alters the fit.
 
@@ -201,7 +231,7 @@ The isochrone is requested from the CMD 3.9 web service (PARSEC [10], [11]) in t
 | `PHOTSYS_VERSION` | `YBCnewVega` | Bolometric-correction tables (YBC [12], Vega spectrum [17]) | same for both systems |
 | `CMD_VERSION`, `CMD_URL` | `3.9`, `.../cgi-bin/cmd_3.9` | The address the form at https://stev.oapd.inaf.it/cgi-bin/cmd posts to. The versioned address is used so that a later CMD release cannot change results unnoticed | request target |
 | `CMD_BASE_PARAMS` | form defaults | Every field of the CMD 3.9 form is sent (PARSEC v1.2S tracks, Cardelli extinction curve [9], Kroupa initial mass function file, ...) so nothing is left to server guessing | request body |
-| `ISO_MAX_LABEL` | 7 | PARSEC evolutionary labels drawn (0 pre-MS, 1 MS, 2 sub-giant, 3 RGB, 4 core-He, 5 to 7 early AGB) | polyline used for the fit |
+| `ISO_MAX_LABEL` | 7 | PARSEC evolutionary labels drawn (0 pre-MS, 1 MS, 2 sub-giant, 3 RGB, 4 core-He, 5 to 7 early AGB) | polyline used for the fit; it is cut at the helium flash (`ISO_GAP_MAG`), where a star jumps from the giant-branch tip to the red clump |
 | `FIT_NEAR_MAG` | 0.2 mag | A star "fits" when its distance to the isochrone polyline in the CMD plane is below this | fit-quality percentage |
 | `CHECK_DG_RANGE`, `CHECK_DC_RANGE` | 0.55 to 1.10; 0.25 to 0.65 | Expected shift of the reddened isochrone per unit A_V in G and in BP-RP | self-check that the server really applied A_V |
 | `CMD_TIMEOUT_S`, `ISO_RETRIES`, `ISO_WAIT_S`, `CMD_MIN_INTERVAL_S` | 180 s, 4, 5 s, 2 s | Network politeness for the shared server | retry only on connection errors |
@@ -215,7 +245,7 @@ The isochrone is requested from the CMD 3.9 web service (PARSEC [10], [11]) in t
 | Pre-Main Sequence | `4 < M_G < 3c + 2` |
 | Main Sequence | everything else |
 
-Mass (`MC_Mass`): the isochrone's main-sequence mass is interpolated at each star's `M_G`; outside the isochrone range a piecewise mass-luminosity relation is the fallback (flagged in `MC_Mass_src`). These thresholds are heuristic and not calibrated.
+Mass (`MC_Mass`): among all isochrone branches that reach the star's `M_G` (pre-main sequence, main sequence, turn-off, giants), the mass is read from the one closest in colour. White dwarfs get no isochrone mass; outside the isochrone range a piecewise mass-luminosity relation is the fallback (flagged in `MC_Mass_src`, `Mass_quality = approx`). `Pre-Main Sequence` is not used above logAge 8.7. These thresholds are heuristic and not calibrated.
 
 ### 3.4 Stage 4: kinematics (`kinematics.py`)
 
@@ -245,7 +275,7 @@ Outputs: x, y, z, distance and `e_Plx/Plx` per star; the residual proper motion 
 | `include_approx_ml` (`INCLUDE_APPROX_ML`) | off | Masses flagged `MC_Mass_src = approx_ML` (crude luminosity fallback, `Mass_quality = approx`) are excluded from the fit unless you opt in | quality gate |
 | `method` (`METHOD`) | `mle` | `mle`: truncated power-law maximum likelihood on [m_min, m_max], Gamma = 1 - alpha, sigma from `N_BOOT` = 1000 seeded bootstrap resamples. `binned`: the old Poisson-weighted line fit | slope and error |
 | `N_BINS` (`bins`) | auto | Number of log-mass bins; auto = `min(15, max(8, ceil(log2 N + 1)))` | equal-width bins in log10 M |
-| `COMPLETE_FRAC` (`gmm.py`) | 0.9 | Retained fraction (quality-cut survivors / raw stars in the distance window) that still counts as complete. `G_lim` = faintest G reached before the fraction first drops below it; converted to a mass with `m_min = interp(G_lim - DM - A_G, M_G, Mass)` on the A_V = 0 isochrone | **measured** completeness limit (needs stage 1 + a fetched isochrone) |
+| `COMPLETE_FRAC` (`gmm.py`) | 0.9 | Retained fraction (quality-cut survivors / raw stars in the distance window) that still counts as complete. `G_lim` = faintest G reached before the cumulative fraction, or the fraction in that magnitude bin alone (`LOCAL_CHECK`), first drops below it; converted to the mass above which every star of the reddened isochrone is brighter than `G_lim - DM` | **measured** completeness limit (needs stage 1 + a fetched isochrone) |
 | `FIT_MIN_LOGM` (`fit_min_logM`) | -0.7 (about 0.2 Msun) | Fallback completeness limit, used only when no measured limit exists. Sending `fit_min_logM` in the request (or moving the slider) overrides the measured value | bins below the limit are shown (open markers) but not fitted. **Do not tune it to favour a model** (circular) |
 | `MIN_MASSES` | 20 | Minimum stars | otherwise an error |
 | `dN/dlogM` | formula | Stars per dex of mass, `count / bin_width`; error `sqrt(count) / bin_width` (Poisson) | observed points |
@@ -290,6 +320,7 @@ starnest/                       Python package (pyproject.toml); no UI code, eve
   gmm.py                          Stage 1: quality cuts, GMM membership, reliability diagnostics
   gaia_release.py                 Reads Gaia DR3 (VizieR) and DR4 (Gaia Archive) CSVs; maps them to the column names above
   extinction_isochrone.py         Stages 2-3: IRSA extinction, PARSEC isochrone, fit quality, likelihood fit
+  ext_law.py                      Colour-dependent Gaia extinction A_G, A_BP, A_RP per A_V (fitted to CMD 3.9)
   parsec_grid.py                  Local PARSEC grid: read, bilinear interpolation, A_V shift
   build_grid.py                   One-off download of that grid from CMD 3.9 (one grid per photometric system)
   kinematics.py                   Stage 4: 3-D map, proper-motion vectors, velocities
@@ -335,8 +366,10 @@ Stage 2-3 functions (`apply_extinction`, `get_parsec`, `fit_quality`) are in `st
 ## 7. Limitations and assumptions
 
 - The membership is a three-dimensional Gaussian mixture; with a wide distance window the member list can contain field stars. Always inspect the distance distribution of the members.
-- `ext SFD mean` is the total dust along the line of sight, so for a nearby cluster the extinction is an upper limit.
-- The Gaia extinction ratios (0.789, 1.002, 0.589) are fixed and independent of stellar colour. CMD itself applies a temperature-dependent extinction to a reddened isochrone (A_G/A_V about 0.57 for M dwarfs and 0.98 for B stars at A_V = 1, in both systems). The drawn isochrone (`reddened`) therefore follows CMD, while star masses, the de-reddened columns and the likelihood fit use the fixed ratios: for hot stars that is an error of up to about 0.2 mag in G per magnitude of A_V.
+- `ext SFD mean` is the total dust along the line of sight. The factor that scales it to the cluster distance assumes a smooth exponential layer; at low latitude it can be wrong by a factor of about 2.
+- One A_V is used for the whole isochrone: differential reddening across the cluster is not modelled and widens the sequence.
+- Red dwarfs (M_G > 8) are 0.04 to 0.14 mag redder than PARSEC v1.2S, so their overlay and photometric masses are less reliable. For Stock 2 the fitted distance modulus is about 0.17 mag below the parallax value; the cause is not known (age, [M/H] or differential reddening are candidates).
+- The mass function counts unresolved binaries as single stars, while Salpeter, Kroupa and Chabrier describe individual stars; this makes the observed slope look shallower at low mass.
 - The in-browser fallback engine can only fetch isochrones if the CMD server allows cross-origin reads; its replies carried no such permission on 29 December 2026, so use the Python back end for isochrones.
 - Star-type rules are heuristics. The mass-function completeness limit is measured from the fraction of stars that survive the quality cuts versus G (`COMPLETE_FRAC`); `FIT_MIN_LOGM` (-0.7) is only the fallback when no measured limit exists. That fraction counts losses to the quality cuts, not Gaia's intrinsic incompleteness (crowding, scanning law).
 - The mass function endpoint (`/compute-imf`) uses `MC_Mass` from `derive_columns`: a single-star main-sequence interpolation on the isochrone, so unresolved binaries are not modelled there and the masses depend on the age you set. The binary-aware masses and total cluster mass (`binaries.py`) are a separate endpoint and are not fed back into the mass-function slope.
@@ -429,6 +462,9 @@ Results from StarNest are therefore not expected to reproduce numbers published 
 19. Sim G. et al., 2019, J. Korean Astron. Soc. 52, 145 (the UPK cluster catalogue; source of the example cluster).
 20. Kharchenko N. V., Piskunov A. E., Roser S., Schilbach E., Scholz R.-D., 2005, A&A 438, 1163 (COCD, the Catalogue of Open Cluster Data; the "Cluster parameters: COCD" label in the app footer). Note that COCD (2005) predates the UPK and UBC cluster discoveries, so it cannot be the source of parameters for those clusters.
 21. Cummings J. D., Kalirai J. S., Tremblay P.-E., Ramirez-Ruiz E., Choi J., 2018, ApJ 866, 21 (initial-final mass relation).
+22. Bonifacio P., Monai S., Beers T. C., 2000, AJ 120, 2065 (dust in front of a source from the total SFD column, h = 125 pc).
+23. Green G. M. et al., 2019, ApJ 887, 93 (Bayestar19 three-dimensional dust map).
+24. Alonso-Santiago J. et al., 2021, A&A 656, A149 (Stock 2: reddening, age and [Fe/H] from spectroscopy).
 
 ---
 

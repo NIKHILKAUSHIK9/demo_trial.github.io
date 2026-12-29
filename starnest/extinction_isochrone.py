@@ -3,7 +3,8 @@ extinction_isochrone.py -- Stage 2: IRSA dust extinction -> PARSEC (CMD 3.9, Gai
 
 TERMINOLOGY
   E(B-V)        : colour excess from the SFD dust map (IRSA, 'ext SFD mean'). A_V = AV_PER_EBV * E(B-V)  (Schlafly & Finkbeiner 2011: 2.742).
-  A_G/A_BP/A_RP : Gaia-band extinction = (A_lambda/A_V) * A_V with fixed ratios below (used for the de-reddened columns).
+  A_G/A_BP/A_RP : Gaia-band extinction = k_band(C0, A_V) * A_V, colour-dependent like the isochrone itself (ext_law.py; ext_law='fixed' = old constants).
+  dust factor   : 1 - exp(-d |sin b| / h): share of the TOTAL SFD dust column that lies in front of a cluster at distance d (exponential dust layer).
   DM            : distance modulus = 5*log10(d_pc) - 5.
   M_G_corr      : absolute, de-reddened G = G - DM - A_G.      bp_rp_corr : intrinsic colour (BP-RP)_0.
   M_G_obs       : absolute but NOT de-reddened G = G - DM.     bp_rp_obs  : observed BP-RP.
@@ -12,12 +13,12 @@ TERMINOLOGY
   photsys       : photometric system of the isochrone; it must match the PASSBANDS of the stars. 'gaiaEDR3' for DR3 files (DR3 photometry IS EDR3
                   photometry), 'gaiaDR4' for DR4 files (CMD 3.9, passbands published with DR4). NOT 'gaiaDR2*'. 'auto' picks it from the file.
   A_band / A_V  : CMD computes the extinction star by star (it depends on the temperature: A_G/A_V about 0.57 for M dwarfs, 0.98 for B stars),
-                  while the fixed AG_AV / ABP_AV / ARP_AV below are one value for every star.
+                  the stars get the same treatment through ext_law.py.
 
 WORKFLOW (what the web app runs, in this order)
   1 filtered members CSV (GMM) ->
   2 IRSA Dust: E(B-V) per star (deduplicated by sky cell) or at the cluster centre -> mean E(B-V), mean A_V ->
-  3 reference-code extinction columns (A_G, A_BP, A_RP, M_G_corr, bp_rp_corr) ->
+  3 per-star extinction columns (A_G, A_BP, A_RP, M_G_corr, bp_rp_corr) ->
   4 CMD 3.9 request: logAge, [M/H], photsys (Gaia EDR3 or DR4, Vega), A_V = mean A_V ('reddened' handling) or 0 ('intrinsic' handling) -> raw PARSEC file ->
   5 overlay the isochrone on the stars in the SAME space (reddened isochrone <-> observed stars, or Av=0 isochrone <-> de-reddened stars)
     + fit-quality numbers.  Extinction is applied ONCE: never a reddened isochrone on de-reddened stars.
@@ -39,6 +40,8 @@ from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
 from matplotlib.figure import Figure
+
+from . import ext_law as LAW
 
 # ===================== GLOBAL CONFIGURATION =====================
 COL = dict(ra='RA_ICRS', dec='DE_ICRS', g='Gmag', bp='BPmag', rp='RPmag', plx='Plx')
@@ -64,7 +67,9 @@ MAG_LIMIT = 'auto'             # likelihood fit: faint G limit of the sample ('a
 MAG_LIMIT_MARGIN = 1.0         # mag; 'auto' truncates only if the isochrone (at the prior DM, A_V) reaches this much fainter than the faintest star
 MAG_LIMIT_WIDTH = 0.1          # mag; softness of that limit
 AV_PER_EBV = 2.742             # SFD E(B-V) -> A_V (S&F 2011). Original code used 3.1 (=13% too high for SFD)
-AG_AV, ABP_AV, ARP_AV = 0.789, 1.002, 0.589   # fixed Gaia A_lambda/A_V (as in the reference code)
+AG_AV, ABP_AV, ARP_AV = (LAW.FIXED[_b] for _b in ('G', 'BP', 'RP'))   # reference-code constants, used only with ext_law='fixed'
+DUST_DISTANCE_CORR = True      # scale the SFD column (total Galactic dust) to the part in front of the cluster; False = use the total column
+DUST_SCALE_HEIGHT_PC = 125.0   # scale height h of the dust layer (Bonifacio, Monai & Beers 2000)
 USE_CLUSTER_DM = True          # True: one DM from median member parallax; False: per-star DM
 PLX_ZP = 0.0                   # parallax zero-point (mas)
 BPRP0_RANGE = (-0.8, 5.0)      # plausible intrinsic BP-RP; outside -> bprp_corr_ok = False (over-correction flag)
@@ -111,8 +116,10 @@ FIT_NEAR_MAG = 0.2             # a star "fits" when it lies within this many mag
 # --- pluggable dust source + likelihood isochrone fit (fit_isochrone_likelihood) ---
 DUST_SOURCE = 'sfd'            # 'sfd' (IRSA, above) | 'bayestar' (3-D map; needs the `dustmaps` package + downloaded map) | 'free' (A_V fitted)
 BAYESTAR_VERSION = 'bayestar2019'
-BAYESTAR_TO_EBV = 0.884        # Bayestar19 units -> SFD-equivalent E(B-V) (Green et al. 2019)
-AV_PRIOR_SIGMA = 0.10          # mag: Gaussian prior width on A_V around the dust-map value (ignored for 'free')
+BAYESTAR_TO_EBV = 0.996        # Bayestar19 units -> SFD-scale E(B-V), the scale AV_PER_EBV = 2.742 expects (0.884 gives the TRUE E(B-V), which pairs with 3.1)
+AV_PRIOR_SIGMA = 0.10          # mag: Gaussian prior width on A_V around a typed / 3-D-map value (ignored for 'free')
+AV_PRIOR_FRAC_SFD = 0.5        # distance-scaled SFD value: prior width = max(AV_PRIOR_SIGMA, this x A_V), because the layer model is an average one
+DM_PRIOR_PLX_SYS_MAS = 0.01    # mas: parallax systematic; widens the DM prior of far clusters by 2.17 x this / parallax (0.08 mag at 0.27 mas)
 DM_PRIOR_SIGMA = 0.05          # mag: prior width on DM around the parallax distance (zero-point + depth systematics, ~2 % in d)
 AV_BOUNDS = (0.0, 5.0)
 AV_PEG_TOL = 0.01              # mag: a fitted A_V within this distance of AV_BOUNDS is 'pegged' (Nelder-Mead stops inside the penalty wall, e.g. 4.997)
@@ -125,6 +132,12 @@ LIK_F_BIN_START, LIK_F_OUT_START = 0.3, 0.03
 F_BIN_PEG_HI, F_BIN_PEG_LO = 0.99, 0.01   # f_bin beyond these is 'pegged at its bound': the fit has no information on it (HI = unphysical: ~all stars equal-mass binaries)
 DUST_WARN_B_DEG = 5.0          # |b| below this: the 2-D SFD column is the TOTAL Galactic column and can exceed the cluster's reddening several-fold
 NGP_RA_DEG, NGP_DEC_DEG = 192.85948, 27.12825   # J2000 north Galactic pole (ICRS), for b without astropy
+BP_FAINT_LIMIT = 20.3          # mag: fainter BP magnitudes are biased bright (flux threshold; Riello et al. 2021), which bends the red end of the CMD to the blue
+ISO_FIT_MG_MAX = 8.0           # stars with M_G (de-reddened) fainter than this (< ~0.6 Msun) are left out of the likelihood fit: real red dwarfs are 0.04-0.14 mag redder
+                               # than PARSEC v1.2S in BP-RP, which drags A_V up (Stock 2: 1.14 with them, 0.86 without; literature 0.84). None = keep all
+ISO_GAP_MAG = 0.5              # consecutive isochrone points in different evolutionary phases farther apart than this are not connected (helium flash: RGB tip -> red clump)
+CSTAR_NSIG = 5.0               # BP/RP flux excess: |C*| beyond this many sigma_C* = contaminated colour (Riello et al. 2021, Eqs. 6 and 18; EDR3 / DR3 only)
+CSTAR_COLUMNS = ('phot_bp_rp_excess_factor', 'E(BP/RP)', 'E_BP_RP_')      # Gaia Archive / VizieR names
 LIK_OUTLIER_PAD = 0.5          # mag padding of the CMD box that defines the uniform outlier density
 OUT_DIR = './starnest_output'
 # =================================================================
@@ -258,40 +271,78 @@ def get_ebv(df: pd.DataFrame, mode: str = EBV_MODE, ebv_fixed: float | None = EB
 
 
 # ------------------------------ step 3: extinction columns ------------------------------
+def dust_factor(d_pc: float, b_deg: float) -> float:
+    """Fraction of the total dust column in front of a source at distance d_pc and Galactic latitude b_deg: 1 - exp(-d |sin b| / h)."""
+    return float(-np.expm1(-abs(d_pc * np.sin(np.radians(b_deg))) / DUST_SCALE_HEIGHT_PC))
+
+
+def photometry_ok(df: pd.DataFrame, photsys: str | None = None) -> np.ndarray:
+    """False where the BP-RP colour itself is unreliable: BP fainter than BP_FAINT_LIMIT, or (EDR3 / DR3 files that carry the excess factor) contaminated BP/RP.
+    TERMINOLOGY: C = (I_BP + I_RP)/I_G flux excess factor; C* = C - f(BP-RP) (0 for a clean star); sigma_C*(G) = its scatter for clean stars.
+    WORKFLOW: 1) BP limit; 2) C* with the published polynomials; 3) |C*| < CSTAR_NSIG sigma. Used for the isochrone fit only: membership is astrometric."""
+    bp = df[COL['bp']].to_numpy(float)
+    ok = ~(bp > BP_FAINT_LIMIT)
+    col = next((c for c in CSTAR_COLUMNS if c in df), None)
+    if col is not None and _photsys(photsys)['key'] == 'gaiaEDR3':
+        x, g = bp - df[COL['rp']].to_numpy(float), df[COL['g']].to_numpy(float)
+        f = np.where(x < 0.5, 1.154360 + 0.033772 * x + 0.032277 * x ** 2,
+                     np.where(x < 4.0, 1.162004 + 0.011464 * x + 0.049255 * x ** 2 - 0.005879 * x ** 3, 1.057572 + 0.140537 * x))
+        cs = pd.to_numeric(df[col], errors='coerce').to_numpy(float) - f
+        ok &= ~(np.abs(cs) > CSTAR_NSIG * (0.0059898 + 8.817481e-12 * g ** 7.618399))
+    return ok
+
+
 def apply_extinction(members: pd.DataFrame, mode: str = EBV_MODE, ebv_fixed: float | None = EBV_FIXED,
-                     plx_zp: float = PLX_ZP, use_cluster_dm: bool = USE_CLUSTER_DM, progress=None, cache_only: bool = False):
+                     plx_zp: float = PLX_ZP, use_cluster_dm: bool = USE_CLUSTER_DM, progress=None, cache_only: bool = False,
+                     photsys: str | None = None, law: str | None = None, distance_corr: bool | None = None):
     """Returns (df_ext, meta). df_ext adds E_BV, A_G, A_BP, A_RP, distance_modulus, M_G_corr, M_BP_corr, M_RP_corr,
-    bp_rp_corr, bprp_corr_ok, M_G_obs, bp_rp_obs. meta carries the MEAN E(B-V)/A_V that is forwarded to CMD."""
+    bp_rp_corr, bprp_corr_ok, phot_ok, M_G_obs, bp_rp_obs. meta carries the MEAN E(B-V)/A_V that is forwarded to CMD.
+    WORKFLOW: 1) distance from the member parallaxes; 2) E(B-V) from the map or the typed value; 3) map value x dust_factor(d, b) (distance_corr, default
+    DUST_DISTANCE_CORR; a typed value is never scaled); 4) A_V = AV_PER_EBV E(B-V); 5) intrinsic colour and k_band per star (ext_law); 6) corrected columns."""
     need = [COL[k] for k in ('ra', 'dec', 'g', 'bp', 'rp', 'plx')]
     miss = [c for c in need if c not in members.columns]
     if miss:
         raise ValueError(f'Members file missing columns: {miss}')
+    law = LAW._law(law)
     d = members.copy()
     ebv, info = get_ebv_info(d, mode, ebv_fixed, progress, cache_only)
     d['E_BV'] = ebv
     d = d.dropna(subset=['E_BV', COL['g'], COL['bp'], COL['rp']]).copy()
     if d.empty:
         raise ValueError('No stars left after E(B-V)/photometry NaN removal.')
-    av = AV_PER_EBV * d['E_BV']
-    d['A_G'], d['A_BP'], d['A_RP'] = AG_AV * av, ABP_AV * av, ARP_AV * av
+    plx = d[COL['plx']] - plx_zp
+    plx_med = float(np.nanmedian(plx))
+    if not plx_med > 0:
+        raise ValueError(f'Median member parallax minus zero-point is {plx_med:.4f} mas: no distance can be computed.')
+    d_pc = 1000.0 / plx_med
     if use_cluster_dm:
-        d_pc = 1000.0 / np.nanmedian(d[COL['plx']] - plx_zp)
         d['distance_modulus'] = 5 * np.log10(d_pc) - 5
     else:
-        d['distance_modulus'] = 5 * np.log10(1000.0 / (d[COL['plx']] - plx_zp)) - 5
+        d['distance_modulus'] = 5 * np.log10(1000.0 / plx.where(plx > 0)) - 5
         d_pc = float(10 ** ((d['distance_modulus'].median() + 5) / 5))
+    ebv_map = float(d['E_BV'].mean())
+    b_deg = float(galactic_b_deg(_ra_median(d[COL['ra']]), np.nanmedian(d[COL['dec']])))
+    corr = mode != 'fixed' and (DUST_DISTANCE_CORR if distance_corr is None else bool(distance_corr)) and np.isfinite(b_deg)
+    fac = dust_factor(d_pc, b_deg) if corr else 1.0
+    d['E_BV'] = d['E_BV'] * fac
+    av = (AV_PER_EBV * d['E_BV']).to_numpy(float)
+    d['bp_rp_obs'] = d[COL['bp']] - d[COL['rp']]
+    kg, kb, kr = LAW.ratios(LAW.intrinsic_colour(d['bp_rp_obs'].to_numpy(float), av, photsys, law), av, photsys, law)
+    d['A_G'], d['A_BP'], d['A_RP'] = kg * av, kb * av, kr * av
     d['M_G_corr'] = d[COL['g']] - d['distance_modulus'] - d['A_G']
     d['M_BP_corr'] = d[COL['bp']] - d['distance_modulus'] - d['A_BP']
     d['M_RP_corr'] = d[COL['rp']] - d['distance_modulus'] - d['A_RP']
     d['bp_rp_corr'] = (d[COL['bp']] - d['A_BP']) - (d[COL['rp']] - d['A_RP'])
     d['bprp_corr_ok'] = d['bp_rp_corr'].between(*BPRP0_RANGE)
+    d['phot_ok'] = photometry_ok(d, photsys)
     d['M_G_obs'] = d[COL['g']] - d['distance_modulus']              # same plane as a REDDENED isochrone (no extinction removed)
-    d['bp_rp_obs'] = d[COL['bp']] - d[COL['rp']]
     e_mean = float(d['E_BV'].mean())
     meta = dict(mode=mode, n_in=len(members), n_out=len(d), E_BV_median=float(d['E_BV'].median()),
                 E_BV_mean=e_mean, E_BV_std=float(d['E_BV'].std(ddof=0)), A_V=float(AV_PER_EBV * d['E_BV'].median()),
                 A_V_mean=float(AV_PER_EBV * e_mean), d_pc=float(d_pc),
                 DM=float(d['distance_modulus'].median()), frac_colour_ok=float(d['bprp_corr_ok'].mean()),
+                A_G=float(np.nanmedian(d['A_G'])), A_BP=float(np.nanmedian(d['A_BP'])), A_RP=float(np.nanmedian(d['A_RP'])), ext_law=law,
+                E_BV_map=ebv_map, dust_factor=float(fac), dust_corrected=bool(corr), gal_b_deg=b_deg, n_phot_flagged=int((~d['phot_ok']).sum()),
                 irsa_queries=int(info.get('n_queries', 0)), irsa_failed=int(info.get('n_failed', 0)),
                 irsa_dropped_stars=int(len(members) - len(d)))
     return d, meta
@@ -590,7 +641,50 @@ def fetch_isochrone_grid(logage: float, mh: float, half_width: float = LOGAGE_HA
 
 # ------------------------------ step 5: fit ------------------------------
 def iso_for_plot(iso: pd.DataFrame, max_label: int = ISO_MAX_LABEL) -> pd.DataFrame:
-    return iso[iso['label'] <= max_label] if 'label' in iso else iso
+    """Rows to draw (label <= max_label). A row of NaN is inserted where the star jumps instead of evolving along the curve (helium flash), so that no
+    line is drawn - and no star is counted as fitting - between the tip of the red-giant branch and the red clump."""
+    t = iso[iso['label'] <= max_label] if 'label' in iso else iso
+    if 'label' not in t or len(t) < 2:
+        return t
+    step = np.hypot(np.diff(t['Gmag']), np.diff(t['G_BPmag'] - t['G_RPmag']))
+    cut = np.flatnonzero((step > ISO_GAP_MAG) & (np.diff(t['label']) > 0) & (t['label'].to_numpy()[1:] == 4))
+    if not len(cut):
+        return t
+    parts, a = [], 0
+    for k in cut:
+        parts += [t.iloc[a:k + 1], pd.DataFrame([[np.nan] * t.shape[1]], columns=t.columns)]
+        a = k + 1
+    return pd.concat(parts + [t.iloc[a:]], ignore_index=True)
+
+
+def isochrone_masses(mg, colour, iso: pd.DataFrame, max_label: int = ISO_MAX_LABEL) -> tuple:
+    """Mass of each star from the isochrone branch it actually sits on. Returns (mass, label, colour offset star - isochrone); NaN / -1 where M_G is off the curve.
+    TERMINOLOGY: branch = stretch of the isochrone (pre-main sequence, main sequence, turn-off hook, giants); one M_G can be reached on several branches with
+    very different masses.
+    WHY: sorting the isochrone by M_G and interpolating mixes those branches, so the mass zig-zags between them and giants get no mass at all.
+    WORKFLOW: 1) isochrone in order of initial mass; 2) every segment whose two ends bracket the star's M_G gives one candidate (mass, colour) by linear
+    interpolation; 3) keep the candidate closest in colour (without a colour: the least massive one)."""
+    t = iso[iso['label'] <= max_label] if 'label' in iso else iso
+    key = 'Mini' if 'Mini' in t else 'Mass'
+    has_c = 'G_BPmag' in t and 'G_RPmag' in t
+    t = t.dropna(subset=['Gmag', 'Mass'] + (['G_BPmag', 'G_RPmag'] if has_c else [])).sort_values(key, kind='stable')
+    g, m = t['Gmag'].to_numpy(float), t['Mass'].to_numpy(float)
+    c = (t['G_BPmag'] - t['G_RPmag']).to_numpy(float) if has_c else np.zeros(len(t))
+    lab = t['label'].to_numpy(int) if 'label' in t else np.ones(len(t), int)
+    mg = np.asarray(mg, float); colour = np.asarray(colour, float) if has_c else np.full(len(mg), np.nan)
+    mass, label, off = np.full(len(mg), np.nan), np.full(len(mg), -1), np.full(len(mg), np.nan)
+    if len(t) < 2:
+        return mass, label, off
+    lo, hi, dg = np.minimum(g[:-1], g[1:]), np.maximum(g[:-1], g[1:]), np.diff(g)
+    for i in np.flatnonzero(np.isfinite(mg)):
+        k = np.flatnonzero((lo <= mg[i]) & (mg[i] <= hi) & (dg != 0))
+        if not len(k):
+            continue
+        f = (mg[i] - g[k]) / dg[k]
+        ck, mk = c[k] + f * (c[k + 1] - c[k]), m[k] + f * (m[k + 1] - m[k])
+        j = int(np.argmin(np.abs(ck - colour[i]))) if np.isfinite(colour[i]) else int(np.argmin(mk))
+        mass[i], label[i], off[i] = mk[j], lab[k[j]], colour[i] - ck[j]
+    return mass, label, off
 
 
 def check_reddening_shift(iso0: pd.DataFrame, iso_av: pd.DataFrame, av: float) -> dict:
@@ -635,7 +729,9 @@ def fit_quality(color, mag, iso_color, iso_mag, near: float = FIT_NEAR_MAG) -> d
     g = np.isfinite(ic) & np.isfinite(im)
     if ok.sum() == 0 or g.sum() < 3:
         return dict(n=int(ok.sum()), median=None, rms=None, frac_near=None, near=near)
-    dc, dm = _densify(ic[g], im[g])
+    runs = [r for r in np.split(np.arange(len(g)), np.flatnonzero(np.diff(g.astype(int))) + 1) if g[r[0]]]      # NaN rows separate disconnected pieces
+    pieces = [_densify(ic[r], im[r]) for r in runs]
+    dc, dm = np.concatenate([p[0] for p in pieces]), np.concatenate([p[1] for p in pieces])
     d = np.sqrt((c[ok, None] - dc[None, :]) ** 2 + (m[ok, None] - dm[None, :]) ** 2).min(axis=1)
     return dict(n=int(ok.sum()), median=float(np.median(d)), rms=float(np.sqrt(np.mean(d ** 2))), frac_near=float((d <= near).mean()), near=near)
 
@@ -713,18 +809,21 @@ def galactic_b_deg(ra_deg, dec_deg) -> np.ndarray:
     return np.degrees(np.arcsin(np.clip(np.sin(de) * np.sin(d0) + np.cos(de) * np.cos(d0) * np.cos(ra - a0), -1, 1)))
 
 
-def dust_warning(df: pd.DataFrame, source: str | None) -> str | None:
-    """Warning text when the SFD dust column is used at |b| < DUST_WARN_B_DEG, else None. Additive (never changes a number).
-    WORKFLOW: 1) only for SFD-derived E(B-V) (mode/source not 'fixed'/'free'/'bayestar'); 2) b from the median member position; 3) |b| < DUST_WARN_B_DEG -> text."""
+def dust_warning(df: pd.DataFrame, source: str | None, corrected: bool = False) -> str | None:
+    """Warning text when an SFD-based E(B-V) is used at |b| < DUST_WARN_B_DEG, else None. Additive (never changes a number).
+    WORKFLOW: 1) only for SFD-derived E(B-V) (mode/source not 'fixed'/'free'/'bayestar'); 2) b from the median member position; 3) |b| < DUST_WARN_B_DEG -> text.
+    corrected = the value was already scaled to the cluster distance (dust_factor)."""
     src = (source or '').lower()
     if src.startswith(('fixed', 'free', 'bayestar')) or COL['ra'] not in df or COL['dec'] not in df:
         return None
     b = float(galactic_b_deg(_ra_median(df[COL['ra']]), np.nanmedian(df[COL['dec']])))
     if not np.isfinite(b) or abs(b) >= DUST_WARN_B_DEG:
         return None
-    return (f'DUST WARNING: |b| = {abs(b):.1f} deg (< {DUST_WARN_B_DEG:g}). The SFD value is the total Galactic column and can be several times larger than '
-            'the cluster reddening (NGC 2910, b = -1.2: SFD A_V 5.0 vs CMD-fitted 0.75). Absolute masses, A_G and the isochrone distance are unreliable; '
-            "use dust_source='free' or a typed E(B-V), and read IMF slopes as relative (DR3 vs DR4), not absolute.")
+    what = ('The SFD value was scaled to the cluster distance with an average dust layer; this close to the plane real clouds differ from it by a factor of ~2.'
+            if corrected else 'The SFD value is the total Galactic column and can be several times larger than the cluster reddening '
+            '(NGC 2910, b = -1.2: SFD A_V 5.0 vs CMD-fitted 0.75).')
+    return (f'DUST WARNING: |b| = {abs(b):.1f} deg (< {DUST_WARN_B_DEG:g}). {what} Check A_V with the likelihood fit '
+            "(dust_source='free') or type a literature E(B-V); until then read masses, A_G and IMF slopes as relative, not absolute.")
 
 
 def _iso_curve(iso0: pd.DataFrame, max_label: int = ISO_MAX_LABEL):
@@ -758,17 +857,17 @@ def _iso_curve(iso0: pd.DataFrame, max_label: int = ISO_MAX_LABEL):
 
 
 def isochrone_loglike(stars: pd.DataFrame, curve, av: float, dm: float, f_bin: float, f_out: float, sig_int: float = SIG_INT,
-                      mag_limit=None) -> dict:
+                      mag_limit=None, photsys: str | None = None, law: str | None = None) -> dict:
     """Log-likelihood of the observed CMD given an isochrone, A_V, DM and a binary / outlier mixture.
-    TERMINOLOGY: x_i = (BP-RP, G)_i observed; mu_k = curve point k reddened and shifted: (c0 + (A_BP-A_RP)/A_V * A_V, M + DM + A_G);
+    TERMINOLOGY: x_i = (BP-RP, G)_i observed; mu_k = curve point k reddened with ITS OWN k_band(c0, A_V) (ext_law) and shifted: (c0 + A_BP - A_RP, M + DM + A_G);
     Sigma_i = diag(e_BP^2 + e_RP^2 + s_int^2, e_G^2 + s_int^2); f_bin = fraction of stars on the equal-mass-binary sequence (same colour,
     BIN_SEQ_SHIFT mag brighter); f_out = fraction of stars from a broad uniform outlier population (non-members, bad photometry).
     p_i = (1 - f_out) [ (1 - f_bin) sum_k w_k N(x_i; mu_k, Sigma_i) + f_bin sum_k w_k N(x_i; mu_k + shift, Sigma_i) ] + f_out / Area.
     WORKFLOW: 1) per-star errors; 2) n x K Gaussian matrices for the single and the binary sequence; 3) mixture; 4) sum log p_i; the
     posterior probabilities of the binary sequence / outlier are returned per star."""
     c0, m0, w = curve
-    ebv_c = (ABP_AV - ARP_AV) * av
-    ag = AG_AV * av
+    kg, kb, kr = LAW.ratios(c0, av, photsys, law)
+    ebv_c, ag = (kb - kr) * av, kg * av
     x = stars['BP-RP'].to_numpy(float) if 'BP-RP' in stars else (stars[COL['bp']] - stars[COL['rp']]).to_numpy(float)
     g = stars[COL['g']].to_numpy(float)
     def err(col):
@@ -813,10 +912,13 @@ def _hessian_sigma(fun, x0, steps):
 
 
 def fit_isochrone_likelihood(stars: pd.DataFrame, iso0: pd.DataFrame, dm_prior: float, av_prior: float | None = None,
-                             dust_source: str = DUST_SOURCE, fit_binaries: bool = True, dm_prior_sigma: float = DM_PRIOR_SIGMA) -> dict:
+                             dust_source: str = DUST_SOURCE, fit_binaries: bool = True, dm_prior_sigma: float = DM_PRIOR_SIGMA,
+                             av_prior_sigma: float | None = None, av_max: float | None = None, photsys: str | None = None, law: str | None = None) -> dict:
     """Fit (A_V, DM, f_bin, f_out) of ONE isochrone to the observed CMD by maximum likelihood (MAP when a dust prior is given).
     TERMINOLOGY: iso0 = intrinsic (A_V = 0) isochrone; dm_prior = DM from the parallax distance (Gaussian prior, width dm_prior_sigma, default DM_PRIOR_SIGMA; make it wide, e.g. 1.0 mag, to let the CMD decide the distance independently of parallax);
     av_prior = A_V from a dust map (Gaussian prior, width AV_PRIOR_SIGMA) or None; dust_source 'free' ignores av_prior (flat prior).
+    av_prior_sigma = width of that prior (None = AV_PRIOR_SIGMA); av_max = total dust column along the line of sight, an UPPER limit: only A_V above it is
+    penalised (a cluster can lie in front of part of the dust, never behind more than all of it).
     Using the A_V=0 isochrone and reddening it analytically here applies the extinction ONCE and lets A_V vary without refetching PARSEC.
     WORKFLOW: 1) dense weighted polyline from iso0; 2) negative log posterior = -logL + prior terms; 3) Nelder-Mead from
     (av_prior or 0.2, dm_prior, start f_bin, start f_out) with bounds enforced by a penalty; 4) Hessian errors; 5) BIC; 6) per-star
@@ -825,10 +927,11 @@ def fit_isochrone_likelihood(stars: pd.DataFrame, iso0: pd.DataFrame, dm_prior: 
     from scipy.optimize import minimize
     curve = _iso_curve(iso0)
     free_av = dust_source == 'free' or av_prior is None
+    sig_av = AV_PRIOR_SIGMA if av_prior_sigma is None else float(av_prior_sigma)
     lim = MAG_LIMIT
     if lim == 'auto':                                               # decided once from the priors, so the objective stays continuous
         faint = float(stars[COL['g']].max())
-        reach = float(curve[1].max()) + dm_prior + AG_AV * (av_prior or 0.0)
+        reach = float(curve[1].max()) + dm_prior + float(LAW.ratios(curve[0][np.argmax(curve[1])], av_prior or 0.0, photsys, law)[0]) * (av_prior or 0.0)
         lim = faint if reach - faint > MAG_LIMIT_MARGIN else None
     def unpack(th):
         av, dm = th[0], th[1]
@@ -839,10 +942,12 @@ def fit_isochrone_likelihood(stars: pd.DataFrame, iso0: pd.DataFrame, dm_prior: 
         av, dm, fb, fo = unpack(th)
         if not (AV_BOUNDS[0] <= av <= AV_BOUNDS[1]) or fo > 0.5:
             return 1e12
-        ll = isochrone_loglike(stars, curve, av, dm, fb, fo, mag_limit=lim)['loglike']
+        ll = isochrone_loglike(stars, curve, av, dm, fb, fo, mag_limit=lim, photsys=photsys, law=law)['loglike']
         pri = 0.5 * ((dm - dm_prior) / dm_prior_sigma) ** 2
         if not free_av:
-            pri += 0.5 * ((av - av_prior) / AV_PRIOR_SIGMA) ** 2
+            pri += 0.5 * ((av - av_prior) / sig_av) ** 2
+        if av_max is not None and av > av_max:
+            pri += 0.5 * ((av - av_max) / AV_PRIOR_SIGMA) ** 2
         return -ll + pri
     lg = lambda p: np.log(p / (1 - p))
     x0 = np.array([av_prior if av_prior is not None else 0.2, dm_prior, lg(LIK_F_BIN_START), lg(LIK_F_OUT_START)])
@@ -853,7 +958,7 @@ def fit_isochrone_likelihood(stars: pd.DataFrame, iso0: pd.DataFrame, dm_prior: 
         if best is None or r.fun < best.fun:
             best = r
     av, dm, fb, fo = unpack(best.x)
-    full = isochrone_loglike(stars, curve, av, dm, fb, fo, mag_limit=lim)
+    full = isochrone_loglike(stars, curve, av, dm, fb, fo, mag_limit=lim, photsys=photsys, law=law)
     k = 2 + (1 if fit_binaries else 0) + 1
     # errors on (A_V, DM) CONDITIONAL on the best-fit f_bin / f_out: the mixture fractions are often pinned at a boundary (flat direction),
     # which would make the full Hessian singular
@@ -864,18 +969,18 @@ def fit_isochrone_likelihood(stars: pd.DataFrame, iso0: pd.DataFrame, dm_prior: 
     return dict(A_V=float(av), A_V_err=float(err[0]), E_BV=float(av / AV_PER_EBV), DM=float(dm), DM_err=float(err[1]),
                 d_pc=float(10 ** ((dm + 5) / 5)), f_bin=float(fb), f_out=float(fo), loglike=full['loglike'], n_par=k,
                 bic=float(-2 * full['loglike'] + k * np.log(n)), n=n, converged=bool(best.success), dust_source=dust_source,
-                av_prior=av_prior, dm_prior=dm_prior, p_binary_seq=full['p_binary_seq'], p_outlier=full['p_outlier'],
+                av_prior=av_prior, av_prior_sigma=None if free_av else sig_av, av_max=av_max, ext_law=LAW._law(law), dm_prior=dm_prior, dm_prior_sigma=float(dm_prior_sigma), p_binary_seq=full['p_binary_seq'], p_outlier=full['p_outlier'],
                 f_bin_pegged=peg, fit_valid=peg != 'upper', av_pegged=av_peg, mag_limit=lim)   # additive (av_pegged: A_V sits on its bound, so the BOUND not the CMD set A_V and d_iso; never alters the fit): 'upper' = f_bin at ~1 -> A_V / age / distance of this fit are not constrained
 
 
 def fit_isochrone_ages(stars: pd.DataFrame, isos: dict, dm_prior: float, av_prior: float | None = None,
-                       dust_source: str = DUST_SOURCE) -> pd.DataFrame:
+                       dust_source: str = DUST_SOURCE, **kw) -> pd.DataFrame:
     """Run fit_isochrone_likelihood for several isochrones {logAge: iso0}; rows sorted by BIC.
     TERMINOLOGY: delta_BIC = BIC - min(BIC); > 10 = strong evidence against that age (Kass & Raftery 1995).
     NOTE: PARSEC isochrones of different ages come from separate CMD requests, so this needs the grid (network) or the local PARSEC grid."""
     rows = []
     for la, iso0 in isos.items():
-        r = fit_isochrone_likelihood(stars, iso0, dm_prior, av_prior, dust_source)
+        r = fit_isochrone_likelihood(stars, iso0, dm_prior, av_prior, dust_source, **kw)
         rows.append(dict(logAge=la, **{k: v for k, v in r.items() if k not in ('p_binary_seq', 'p_outlier')}))
     df = pd.DataFrame(rows).sort_values('bic').reset_index(drop=True)
     df['delta_bic'] = df['bic'] - df['bic'].min()

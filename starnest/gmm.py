@@ -70,6 +70,8 @@ COMPLETE_PREFILTER = True    # measure completeness on raw stars that are PM/par
 G_FRACTION_MODE = 'cumulative'   # 'cumulative': f(<G) = N_clean(<G)/N_raw(<G) (smooth, works for ~30-star clusters) | 'differential': per-bin ratio
 COMPLETE_NORM = 'plateau'    # 'plateau': threshold = COMPLETE_FRAC x bright-end plateau (loss that is independent of magnitude -- RUWE / binaries -- does
                              #            not move the limit; only the magnitude-dependent drop does) | 'absolute': threshold = COMPLETE_FRAC as is
+LOCAL_CHECK = True           # 'cumulative' mode: also stop at the first bin whose OWN retained fraction is below the threshold (the cumulative curve lags behind)
+LOCAL_MIN_RAW = 10           # ... judged once at least this many raw stars are available (sparser bins are pooled with the next one)
 PLATEAU_MIN_RAW = 10         # a bin enters the plateau estimate only once this many raw stars lie brighter than it
 PLATEAU_N_BINS = 6           # plateau = median fraction over the brightest this-many eligible bins
 COMPLETE_PM_CHI2 = 11.83     # chi2 (2 dof) limit on the proper-motion offset, ~3 sigma
@@ -234,6 +236,7 @@ def completeness_curve(raw_window: pd.DataFrame, clean_window: pd.DataFrame, bin
     edges = np.arange(lo, hi + step / 2, step)
     n_raw, _ = np.histogram(raw_window[g].dropna(), bins=edges)
     n_cln, _ = np.histogram(clean_window[g].dropna(), bins=edges)
+    d_raw, d_cln = n_raw.copy(), n_cln.copy()               # per-bin counts, kept for the local check
     if mode == 'cumulative':
         n_raw, n_cln = np.cumsum(n_raw), np.cumsum(n_cln)
         ctr = edges[1:]                                     # a cumulative bin is labelled by its faint edge ("brighter than G")
@@ -253,11 +256,19 @@ def completeness_curve(raw_window: pd.DataFrame, clean_window: pd.DataFrame, bin
         g_lim = float(ctr[ok].max()) if ok.any() else np.nan
     else:                                                   # contiguous from the bright end, ignoring bins with too few stars
         g_lim = np.nan
+        p_raw = p_cln = 0
         for i in range(len(ctr)):
             if not has[i] or (norm == 'plateau' and n_raw[i] < PLATEAU_MIN_RAW):     # bins too sparse to define the plateau cannot judge against it
                 continue
             if not ok[i]:
                 break
+            if LOCAL_CHECK and mode == 'cumulative':          # this bin alone (pooled with sparse neighbours) must be complete too, within its binomial error
+                p_raw, p_cln = p_raw + d_raw[i], p_cln + d_cln[i]
+                if p_raw >= LOCAL_MIN_RAW:
+                    fl = p_cln / p_raw
+                    if fl + np.sqrt(max(fl * (1 - fl), 1e-9) / p_raw) < thr:
+                        break
+                    p_raw = p_cln = 0
             g_lim = float(ctr[i])
     return dict(curve=curve, g_lim=g_lim, frac=frac, threshold=float(thr), plateau=plateau, rule=rule, mode=mode, norm=norm,
                 n_raw=int(n_raw[-1]), n_clean=int(n_cln[-1]))

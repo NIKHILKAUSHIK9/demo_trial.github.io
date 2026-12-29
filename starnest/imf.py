@@ -102,19 +102,27 @@ def mf_label(log_age: float | None) -> str:
 
 
 def g_limit_to_mass(g_lim: float, dm: float, a_g: float, ms_iso: pd.DataFrame) -> dict:
-    """Convert an observed completeness limit G_lim into a mass limit on the A_V=0 isochrone.
-    TERMINOLOGY: g_lim = faintest complete apparent G (mag); dm = distance modulus; a_g = extinction in G; ms_iso = intrinsic PARSEC table
-    with Gmag (absolute), Mass and optional label (0 PMS, 1 MS). M_G = g_lim - dm - a_g is the absolute magnitude of the faintest complete star.
-    WORKFLOW: 1) keep label 0/1 rows; 2) sort by Gmag; 3) m_min = interp(M_G, Gmag, Mass); 4) flag if M_G lies outside the tabulated range
-    (np.interp then clamps to the nearest isochrone end, so the limit is only a bound)."""
+    """Convert an observed completeness limit G_lim into a mass limit on the isochrone.
+    TERMINOLOGY: g_lim = faintest complete apparent G (mag); dm = distance modulus; a_g = one extinction in G for all masses, or 0 when ms_iso is already
+    reddened point by point (ext_law.redden, what the app does); ms_iso = PARSEC table with Gmag (absolute), Mass and optional label (0 PMS, 1 MS).
+    M_G = g_lim - dm - a_g is the absolute magnitude of the faintest complete star.
+    WORKFLOW: 1) keep label 0/1 rows, order by mass; 2) m_min = the mass above which EVERY star is brighter than M_G (start at the massive end, stop at the
+    first point fainter than the limit, interpolate there); 3) flag if M_G lies outside the tabulated range (then the limit is only a bound)."""
     ms = ms_iso[ms_iso['label'].isin([0, 1])] if 'label' in ms_iso else ms_iso
-    ms = ms.sort_values('Gmag')
+    ms = ms.sort_values('Mass')
     if len(ms) < 4:
         raise ValueError('Isochrone has too few main-sequence rows to convert G_lim to a mass.')
-    xs, ys = ms['Gmag'].to_numpy(float), ms['Mass'].to_numpy(float)
+    g, m = ms['Gmag'].to_numpy(float), ms['Mass'].to_numpy(float)
     m_g = float(g_lim - dm - a_g)
-    m = float(np.interp(m_g, xs, ys))
-    return dict(m_min=m, logm=float(np.log10(m)), M_G_lim=m_g, clipped=bool(m_g < xs.min() or m_g > xs.max()))
+    faint = np.flatnonzero(g > m_g)
+    if not len(faint):
+        val = float(m[0])
+    elif faint[-1] == len(m) - 1:
+        val = float(m[-1])
+    else:
+        k = faint[-1]
+        val = float(m[k] + (m_g - g[k]) / (g[k + 1] - g[k]) * (m[k + 1] - m[k]))
+    return dict(m_min=val, logm=float(np.log10(val)), M_G_lim=m_g, clipped=bool(m_g < g.min() or m_g > g.max()))
 
 
 def wls_slope(x, y, sig):

@@ -10,6 +10,13 @@
 - Parallax zero-point applied to velocities, dynamics and 3-D positions; stale results cleared when members or masses change; RA = 0/360 handled.
 - Fixed: CSV starting with `#` read as empty, NumPy 1.x crash, blank cells read as 0 in the browser engine, browser engine CMD request (address, and fields sent in the POST body), out-of-range logAge accepted.
 - Reddening self-check range widened to 0.55-1.10 in G (CMD gives 1.01 at logAge 6.8, which was reported as an error); `fetch_isochrone_grid` sends the POST body.
+- **Colour-dependent extinction (`ext_law.py`).** Stars, likelihood fit, masses, binaries and the completeness mass now use the same star-by-star Gaia extinction as the CMD isochrone. The constants 0.789 / 1.002 / 0.589 were wrong by up to 0.2 mag in G per magnitude of A_V. `ext_law: fixed` brings them back.
+- **SFD value scaled to the cluster distance** (`1 - exp(-d |sin b| / 125 pc)`, `dust_distance_corr`). The total Galactic column was applied to every cluster before. A typed E(B-V) is not touched.
+- Likelihood fit: SFD is a wide prior with the total column as a ceiling; stars with unreliable BP/RP colours, white dwarfs and red dwarfs (M_G > 8, where PARSEC is too blue) are left out; the distance prior includes a parallax systematic. Bayestar19 values were converted twice (0.884 with 2.742); now 0.996 with 2.742.
+- Masses are read from the isochrone branch closest in colour (turn-off, pre-main-sequence and giant stars were mixed or got a crude mass-luminosity value); observed giants are counted in the cluster mass.
+- The completeness limit also requires each magnitude bin on its own to be complete; the cumulative curve alone accepted bins with 14 to 23 % of the stars left and biased Gamma by +0.04 to +0.16 in simulations.
+- The isochrone line is cut at the helium flash; stars are no longer compared with a line that no star follows.
+- `Pre-Main Sequence` label not used above logAge 8.7. README: the SFD mean covers a 5-arcmin radius, not a few degrees.
 - Results in README section 7 were produced BEFORE these changes and have not been re-run.
 
 Gaia DR4 input path added. **The Phase 6 DR3-against-DR4 validation gate did not pass; DR4 support is experimental.** See README section 7.

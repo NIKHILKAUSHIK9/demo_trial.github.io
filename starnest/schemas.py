@@ -71,6 +71,8 @@ class ComputeCmdReq(_Req):
     ebv: Optional[float] = Field(None, ge=0, le=20)
     iso_extinction: Optional[Literal['reddened', 'intrinsic']] = None
     photsys: Optional[Literal['auto', 'gaiaEDR3', 'gaiaDR4']] = None     # None / 'auto' = passbands of the file's Gaia release
+    ext_law: Optional[Literal['cmd', 'fixed']] = None            # None = ext_law.EXT_LAW ('cmd': colour-dependent; 'fixed': reference-code constants)
+    dust_distance_corr: Optional[bool] = None                    # None = extinction_isochrone.DUST_DISTANCE_CORR (scale SFD to the cluster distance)
     allow_network: Optional[bool] = None
     plx_zp: Optional[float] = Field(None, ge=-1, le=1)
     use_cluster_dm: Optional[bool] = None

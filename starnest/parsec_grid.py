@@ -30,6 +30,8 @@ from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
 
+from . import ext_law as LAW
+
 # ===================== GLOBAL CONFIGURATION =====================
 _DIR = os.environ.get('STARNEST_ROOT') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # repository root (data/ lives next to the package)
 GRID_PATH = os.environ.get('STARNEST_PARSEC_GRID') or os.path.join(_DIR, 'data', 'parsec_grid.parquet')
@@ -180,8 +182,11 @@ def interpolate_isochrone(grid: Grid, logage: float, mh: float):
     return out[OUT_COLS].round(6), info
 
 
-def apply_av_shift(iso: pd.DataFrame, av: float, coeffs: dict) -> pd.DataFrame:
-    """Add interstellar extinction to an A_V = 0 isochrone: each Gaia band moves by (A_band / A_V) * A_V (one coefficient per band; CMD varies it with temperature)."""
+def apply_av_shift(iso: pd.DataFrame, av: float, coeffs: dict, photsys: str | None = None) -> pd.DataFrame:
+    """Add interstellar extinction to an A_V = 0 isochrone: each Gaia band moves by (A_band / A_V) * A_V. coeffs['law'] == 'cmd': colour-dependent
+    ratios (ext_law.py), as CMD itself does; else one coefficient per band."""
+    if coeffs.get('law') == 'cmd':
+        return LAW.redden(iso, av, photsys, 'cmd').round(6)
     out = iso.copy()
     if av:
         out['Gmag'] = out['Gmag'] + coeffs['AG_AV'] * av
@@ -201,6 +206,8 @@ def _provenance_text(iso: pd.DataFrame, logage: float, mh: float, av: float, inf
             f' ({coeffs.get("source", "?")})',
             f'# nodes used      : {json.dumps(info["corners"])}',
             f'# grid source     : {meta.get("source", "?")}']
+    if coeffs.get('law') == 'cmd':
+        head[6] = f'# interstellar A_V: {av:.4f} mag, applied point by point with colour-dependent ratios (starnest/ext_law.py, fitted to CMD 3.9)'
     cols = list(iso.columns)
     body = '\n'.join(' '.join(f'{v:.6g}' if isinstance(v, float) else str(v) for v in row) for row in iso.itertuples(index=False))
     return ('\n'.join(head) + '\n# ' + ' '.join(cols) + '\n' + body + '\n').encode()
@@ -217,7 +224,9 @@ def get_parsec_from_grid(logage: float, mh: float, av: float, default_coeffs: di
     cm = g.meta.get('ext_coeff')
     coeffs = dict(AG_AV=cm['AG_AV'], ABP_AV=cm['ABP_AV'], ARP_AV=cm['ARP_AV'], source='measured from CMD at build time') if cm else \
         dict(default_coeffs, source='StarNest defaults (grid has no measured coefficients)')
-    iso = apply_av_shift(iso0, float(av), coeffs)
+    if LAW.EXT_LAW == 'cmd' and g.meta.get('source') != 'MOCK':               # the mock grid is not PARSEC: it keeps its own invented coefficients
+        coeffs.update(law='cmd', source='colour-dependent, starnest/ext_law.py')
+    iso = apply_av_shift(iso0, float(av), coeffs, photsys)
     info.update(source='local_grid', service=f'local PARSEC grid ({g.meta.get("service", "CMD")})', photsys=photsys, ssl_verified=None, source_url=None, grid_path=g.path,
                 grid_source=g.meta.get('source'), grid_built_utc=g.meta.get('built_utc'), av_shift='analytic', ext_coeff=coeffs)
     params = dict(isoc_lagelow=f'{logage:.4f}', isoc_metlow=f'{mh:.4f}', extinction_av=f'{av:.4f}', extinction_curve='cardelli',

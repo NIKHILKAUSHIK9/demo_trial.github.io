@@ -37,6 +37,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import binaries as BIN
 from . import dynamics as DYN
+from . import ext_law as LAW
 from . import extinction_isochrone as EXT
 from . import gmm as GMM
 from . import imf as IMF
@@ -54,6 +55,9 @@ AV_PER_EBV = EXT.AV_PER_EBV
 EVOLVED_TYPES = {'White Dwarf', 'Red Giant / Supergiant'}      # masses from L(M)/MS-interp invalid for these
 COMPLETENESS_G50, COMPLETENESS_W = 17.2, 0.65                  # ASSUMED logistic curve: fallback only, used when no measured curve exists (assumed=True)
 MASS_QUALITY_OK = ('isochrone', 'user')                          # MC_Mass_src values whose masses are trusted (approx_ML = crude L(M) fallback)
+EVOLVED_MIN_LABEL = 2                                          # PARSEC label >= 2 = past the main sequence
+PMS_MAX_LOGAGE = 8.7                                           # 0.2 Msun stars reach the main sequence by ~0.5 Gyr: no 'Pre-Main Sequence' label for older clusters
+MIN_STARS_ISOFIT = 15                                          # keep the red dwarfs in the isochrone fit when fewer brighter stars than this remain
 KEEP_ROWS_MAX = 250000
 SESSION_COOKIE = 'sn_sid'
 SESSION_MAX = 20                                               # sessions kept in memory (oldest idle one is dropped)
@@ -205,20 +209,22 @@ def derive_columns(df: pd.DataFrame, mg_col='M_G_corr', col_col='bp_rp_corr', is
         return d
     mass = np.full(len(d), np.nan)
     src = np.array(['approx_ML'] * len(d), dtype=object)
+    lab = np.full(len(d), -1)
     if iso is not None and len(iso) and 'label' in iso:
-        ms = iso[iso['label'].isin([0, 1])].sort_values('Gmag')
-        if len(ms) > 3:
-            inside = (mg >= ms['Gmag'].min()) & (mg <= ms['Gmag'].max())
-            mass[inside] = np.interp(mg[inside], ms['Gmag'].to_numpy(), ms['Mass'].to_numpy())
-            src[inside] = 'isochrone'
+        mass, lab, _ = EXT.isochrone_masses(mg, c, iso)
+        wd = (d['Star_Type'] == 'White Dwarf').to_numpy()                 # a white dwarf is not on the isochrone: its M_G crossing is a red dwarf's
+        mass[wd] = np.nan
+        src[np.isfinite(mass)] = 'isochrone'
     miss = ~np.isfinite(mass)
     mass[miss] = approx_mass(mg[miss], c[miss])
     d['MC_Mass'] = np.round(mass, 4)
     d['MC_Mass_src'] = src
     # quality flag: 'ok' = mass read off the PARSEC main sequence; 'approx' = L(M) fallback (outside the isochrone / no isochrone),
     # which ignores age, metallicity and PMS contraction and is NOT fit for an IMF slope
-    evolved = d['Star_Type'].isin(EVOLVED_TYPES).to_numpy()            # a main-sequence mass is meaningless for WDs / giants
+    evolved = d['Star_Type'].isin(EVOLVED_TYPES).to_numpy() & (lab < EVOLVED_MIN_LABEL)   # giants are fine once they are read off the giant branch
     d['Mass_quality'] = np.where(np.isin(src, MASS_QUALITY_OK) & ~evolved, 'ok', 'approx')
+    if iso is not None and len(iso) and 'logAge' in iso and float(iso['logAge'].iloc[0]) > PMS_MAX_LOGAGE and (d['Star_Type_src'] == 'auto').all():
+        d.loc[d['Star_Type'] == 'Pre-Main Sequence', ['Star_Type', 'type of stars']] = 'Main Sequence'   # too old: the colour rule caught ordinary red dwarfs
     return d
 
 
@@ -335,7 +341,9 @@ def run_gmm(req: RunGmmReq):
             return d
         av = AV_PER_EBV * ebv_stamp
         d['E_BV_used'] = ebv_stamp
-        d['A_G'], d['A_BP'], d['A_RP'] = EXT.AG_AV * av, EXT.ABP_AV * av, EXT.ARP_AV * av
+        ps = EXT.resolve_photsys(None, finfo.get('release'), d.columns)[0]
+        kg, kb, kr = LAW.ratios(LAW.intrinsic_colour(d[GMM.COL['color']].to_numpy(float), av, ps), av, ps)
+        d['A_G'], d['A_BP'], d['A_RP'] = kg * av, kb * av, kr * av
         d['M_G_corr'] = d[GMM.COL['gmag']] - dm - d['A_G']
         if GMM.COL['bp'] in d and GMM.COL['rp'] in d:
             d['bp_rp_corr'] = (d[GMM.COL['bp']] - d['A_BP']) - (d[GMM.COL['rp']] - d['A_RP'])
@@ -389,7 +397,7 @@ def run_gmm(req: RunGmmReq):
 
 @app.post(API_PREFIX + '/compute-cmd')
 def compute_cmd(req: ComputeCmdReq):
-    """Workflow: members CSV -> IRSA E(B-V) (mean) -> reference-code extinction columns -> CMD 3.9 PARSEC (Gaia EDR3 or DR4 passbands, A_V forwarded) -> fit.
+    """Workflow: members CSV -> IRSA E(B-V) (mean) -> E(B-V) in front of the cluster -> per-star extinction columns -> CMD 3.9 PARSEC (Gaia EDR3 or DR4 passbands, A_V forwarded) -> fit.
     iso_extinction='reddened' (default): the MEAN A_V is sent to CMD, stars are plotted observed (G-DM, BP-RP) -> extinction applied once, in the isochrone.
     iso_extinction='intrinsic': CMD gets A_V=0 and the stars are de-reddened (reference code) -> extinction applied once, in the stars.
     photsys='auto' (default): isochrone passbands follow the release of the file (DR3 -> gaiaEDR3, DR4 -> gaiaDR4); see EXT.resolve_photsys.
@@ -414,7 +422,8 @@ def compute_cmd(req: ComputeCmdReq):
     photsys, photsys_why, photsys_warn = EXT.resolve_photsys(p.get('photsys'), src_release, members.columns)
     if photsys_warn:
         notes.append('WARNING: ' + photsys_warn)
-    kw = dict(plx_zp=p.get('plx_zp') or 0.0, use_cluster_dm=p.get('use_cluster_dm') is not False)
+    kw = dict(plx_zp=p.get('plx_zp') or 0.0, use_cluster_dm=p.get('use_cluster_dm') is not False, photsys=photsys, law=p.get('ext_law'),
+              distance_corr=p.get('dust_distance_corr'))
     try:
         try:
             d, meta = EXT.apply_extinction(members, mode=mode, ebv_fixed=p.get('ebv'), cache_only=not allow_net, **kw)
@@ -432,8 +441,9 @@ def compute_cmd(req: ComputeCmdReq):
     except ValueError as e:
         raise HTTPException(400, str(e))
     av_mean = meta['A_V_mean']
-    wf['extinction'] = dict(E_BV_mean=meta['E_BV_mean'], E_BV_std=meta['E_BV_std'], A_V_mean=av_mean, A_G=EXT.AG_AV * av_mean,
-                            A_BP=EXT.ABP_AV * av_mean, A_RP=EXT.ARP_AV * av_mean, AV_PER_EBV=EXT.AV_PER_EBV, DM=meta['DM'], d_pc=meta['d_pc'])
+    wf['extinction'] = dict(E_BV_mean=meta['E_BV_mean'], E_BV_std=meta['E_BV_std'], A_V_mean=av_mean, A_G=meta['A_G'],
+                            A_BP=meta['A_BP'], A_RP=meta['A_RP'], ext_law=meta['ext_law'], E_BV_map=meta['E_BV_map'], dust_factor=meta['dust_factor'],
+                            dust_corrected=meta['dust_corrected'], AV_PER_EBV=EXT.AV_PER_EBV, DM=meta['DM'], d_pc=meta['d_pc'])
     av_send = round(av_mean, 3) if handling == 'reddened' else 0.0
 
     iso0 = iso_plot = raw_used = None
@@ -480,7 +490,7 @@ def compute_cmd(req: ComputeCmdReq):
         STATE['iso'] = iso_plot
         STATE['parsec'] = dict(raw=raw_used, name=f'PARSEC_{photsys}_logAge{age:.2f}_MH{mh:+.2f}_AV{av_send:.3f}.dat') if raw_used else None
         prev, prev_ext = STATE['analysis'], STATE['ext'] or {}
-        same = (prev is not None and prev_ext.get('photsys') == photsys and prev['src'] == p['members_filename'] and prev_ext.get('DM') == meta['DM']
+        same = (prev is not None and prev_ext.get('photsys') == photsys and prev_ext.get('law') == meta['ext_law'] and prev['src'] == p['members_filename'] and prev_ext.get('DM') == meta['DM']
                 and prev_ext.get('A_V') == av_mean and 'MC_Mass' in prev['df'] and 'MC_Mass' in d
                 and np.array_equal(prev['df']['MC_Mass'].to_numpy(float), d['MC_Mass'].to_numpy(float), equal_nan=True))
         if same:                                                  # identical refresh: keep downstream results and companion columns
@@ -492,7 +502,8 @@ def compute_cmd(req: ComputeCmdReq):
                 STATE[k] = None
         STATE['analysis'] = dict(src=p['members_filename'], df=d)
         STATE['iso0'] = iso0                                # intrinsic (A_V=0) isochrone: G_lim -> mass conversion in /compute-imf
-        STATE['ext'] = dict(plx_zp=float(p.get('plx_zp') or 0.0), ebv_mode=meta['mode'], DM=meta['DM'], A_G=EXT.AG_AV * av_mean, A_BP=EXT.ABP_AV * av_mean, A_RP=EXT.ARP_AV * av_mean, A_V=av_mean,
+        STATE['ext'] = dict(plx_zp=float(p.get('plx_zp') or 0.0), ebv_mode=meta['mode'], DM=meta['DM'], A_G=meta['A_G'], A_BP=meta['A_BP'], A_RP=meta['A_RP'], A_V=av_mean, law=meta['ext_law'],
+                            A_V_map=EXT.AV_PER_EBV * meta['E_BV_map'], dust_corrected=meta['dust_corrected'],
                             E_BV=meta['E_BV_mean'], d_pc=meta['d_pc'], logAge=age, MH=mh, photsys=photsys)
 
     reddened = handling == 'reddened'
@@ -501,13 +512,13 @@ def compute_cmd(req: ComputeCmdReq):
         i = EXT.iso_for_plot(iso_plot)
         icol, imag = (i['G_BPmag'] - i['G_RPmag']).to_numpy(float), i['Gmag'].to_numpy(float)
         isochrone = dict(color=icol.tolist(), mag=imag.tolist(), rows=[], source='parsec')
-        okm = d['bprp_corr_ok'].to_numpy(bool) & (d['Star_Type'] != 'White Dwarf').to_numpy(bool)
+        okm = d['bprp_corr_ok'].to_numpy(bool) & d['phot_ok'].to_numpy(bool) & (d['Star_Type'] != 'White Dwarf').to_numpy(bool)
         wf['fit'] = dict(state='done', plane='reddened (observed colour, G-DM)' if reddened else 'de-reddened',
                          **EXT.fit_quality(d.loc[okm, cx], d.loc[okm, my], icol, imag))
     else:
         isochrone = dict(color=[], mag=[], rows=[], source='none')
         wf['fit'] = dict(state='pending')
-    meta['dust_warning'] = EXT.dust_warning(members, meta.get('mode'))     # additive; None when E(B-V) is typed or |b| >= EXT.DUST_WARN_B_DEG
+    meta['dust_warning'] = EXT.dust_warning(members, meta.get('mode'), meta['dust_corrected'])     # additive; None when E(B-V) is typed or |b| >= EXT.DUST_WARN_B_DEG
     if meta['dust_warning']:
         notes.append(meta['dust_warning'])
     meta.update(engine='python', photsys=photsys, photsys_reason=photsys_why, note=' '.join(notes), workflow=wf, plot_space='reddened' if reddened else 'intrinsic', A_V_sent=av_send)
@@ -547,7 +558,7 @@ def _fit_limit(p: dict, a_src: str | None):
     measured = None
     if comp is not None and iso0 is not None and ext is not None and a_src == MEMBERS_NAME and np.isfinite(comp['g_lim']):
         try:
-            measured = IMF.g_limit_to_mass(comp['g_lim'], ext['DM'], ext['A_G'], iso0)
+            measured = IMF.g_limit_to_mass(comp['g_lim'], ext['DM'], 0.0, LAW.redden(iso0, ext['A_V'], ext.get('photsys'), ext.get('law')))   # every mass dimmed by its own A_G
             info.update(g_lim=float(comp['g_lim']), m_min=measured['m_min'], clipped=measured['clipped'], M_G_lim=measured['M_G_lim'])
             if measured['clipped']:
                 info['note'] = 'G_lim maps outside the isochrone magnitude range: the mass limit is clipped to the isochrone end (a bound, not a measurement).'
@@ -716,7 +727,8 @@ def compute_binaries(req: BinariesReq):
     iso_ms = iso0[iso0['label'].isin([0, 1])] if 'label' in iso0 else iso0       # PMS + MS only: evolved giants are not matched to MS masses
     f_bin = float(p.get('f_bin', BIN.F_BIN))
     try:
-        tab = BIN.assign_masses(d, iso_ms, ext['DM'], ext['A_G'], ext['A_BP'], ext['A_RP'], n_synth=int(p.get('n_synth', BIN.N_SYNTH)),
+        iso_red = LAW.redden(iso_ms, ext['A_V'], ext.get('photsys'), ext.get('law'))          # each component star is dimmed by its own k_band before fluxes are added
+        tab = BIN.assign_masses(d, iso_red, ext['DM'], 0.0, 0.0, 0.0, n_synth=int(p.get('n_synth', BIN.N_SYNTH)),
                                 f_bin=f_bin, n_mc=int(p.get('n_mc', BIN.N_MC)), seed=int(p.get('seed', BIN.BIN_SEED)))
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -732,7 +744,9 @@ def compute_binaries(req: BinariesReq):
         m_to = float(iso_ms.loc[iso_ms['label'] == 1, 'Mass'].max()) if 'label' in iso_ms else float(iso_ms['Mass'].max())
         if not np.isfinite(m_to):                                        # isochrone without label 1 rows
             m_to = float(iso_ms['Mass'].max())
-        mass = BIN.cluster_mass(tab, mle, m_to, f_bin=f_bin)
+        giants = (d['Star_Type'] == 'Red Giant / Supergiant').to_numpy() & tab['MC_Mass'].isna().to_numpy() if 'Star_Type' in d else np.zeros(len(d), bool)
+        m_giant = float(np.nansum(d['MC_Mass'].to_numpy(float)[giants])) if 'MC_Mass' in d else 0.0      # giants have no main-sequence match: isochrone mass
+        mass = BIN.cluster_mass(tab, mle, m_to, f_bin=f_bin, m_evolved=m_giant)
         mass.update(alpha=mle['alpha'], gamma=mle['gamma'], m_min=mle['m_min'], m_turnoff=m_to, fit_min_source=lim['source'])
     except ValueError as e:
         note = f'cluster mass not computed: {e}'
@@ -864,6 +878,7 @@ def fit_isochrone_likelihood(req: IsoFitReq):
     p = req.model_dump(exclude_unset=True)
     d, iso0, ext = _stage2(p['filename'])
     src = p.get('dust_source') or EXT.DUST_SOURCE
+    lik = dict(photsys=ext.get('photsys'), law=ext.get('law'))
     try:
         if src == 'bayestar':
             ebv, _ = EXT.get_dust_ebv('bayestar', d, d_pc=ext['d_pc'])
@@ -871,18 +886,33 @@ def fit_isochrone_likelihood(req: IsoFitReq):
         elif src == 'free':
             av_prior = None
         elif src == 'sfd':
-            av_prior = float(ext['A_V'])                                           # the A_V already used by /compute-cmd (IRSA or typed value)
+            typed = str(ext.get('ebv_mode', '')).startswith('fixed')
+            if typed:                                                              # a value the user typed: Gaussian prior
+                av_prior = float(ext['A_V'])
+            elif ext.get('dust_corrected'):                                        # SFD scaled to the cluster: wide prior, total column as ceiling
+                av_prior = float(ext['A_V'])
+                lik.update(av_prior_sigma=max(EXT.AV_PRIOR_SIGMA, EXT.AV_PRIOR_FRAC_SFD * av_prior), av_max=float(ext['A_V_map']))
+            else:                                                                  # total SFD column: only an upper limit, never a best value
+                av_prior = None
+                lik.update(av_max=float(ext['A_V_map']))
         else:
             raise HTTPException(400, "dust_source must be 'sfd', 'bayestar' or 'free'")
         iso_ms = iso0[iso0['label'] <= EXT.ISO_MAX_LABEL] if 'label' in iso0 else iso0
-        r = EXT.fit_isochrone_likelihood(d, iso_ms, ext['DM'], av_prior, src, fit_binaries=p.get('fit_binaries', True) is not False,
-                                         dm_prior_sigma=float(p.get('dm_prior_sigma') or EXT.DM_PRIOR_SIGMA))
+        use = d['phot_ok'].to_numpy(bool) if 'phot_ok' in d else np.ones(len(d), bool)      # biased / contaminated BP-RP colours and white dwarfs cannot follow the isochrone
+        if 'Star_Type' in d:
+            use = use & (d['Star_Type'] != 'White Dwarf').to_numpy()
+        if EXT.ISO_FIT_MG_MAX is not None and 'M_G_corr' in d and (use & (d['M_G_corr'] <= EXT.ISO_FIT_MG_MAX).to_numpy()).sum() >= MIN_STARS_ISOFIT:
+            use = use & (d['M_G_corr'] <= EXT.ISO_FIT_MG_MAX).to_numpy()
+        sig_dm = p.get('dm_prior_sigma') or float(np.hypot(EXT.DM_PRIOR_SIGMA, 5 / np.log(10) * EXT.DM_PRIOR_PLX_SYS_MAS * ext['d_pc'] / 1000.0))
+        r = EXT.fit_isochrone_likelihood(d[use], iso_ms, ext['DM'], av_prior, src, fit_binaries=p.get('fit_binaries', True) is not False,
+                                         dm_prior_sigma=float(sig_dm), **lik)
+        r['n_excluded'] = int((~use).sum())                                        # poor BP/RP photometry, white dwarfs, red dwarfs (EXT.ISO_FIT_MG_MAX)
     except RuntimeError as e:
         raise HTTPException(400, str(e))
     except ValueError as e:
         raise HTTPException(400, str(e))
     pb, po = r.pop('p_binary_seq'), r.pop('p_outlier')
-    r['dust_warning'] = EXT.dust_warning(d, src) if src == 'sfd' and not str(ext.get('ebv_mode', '')).startswith('fixed') else None
+    r['dust_warning'] = EXT.dust_warning(d, src, bool(ext.get('dust_corrected'))) if src == 'sfd' and not str(ext.get('ebv_mode', '')).startswith('fixed') else None
     r.update(n_binary_seq=int((pb > 0.5).sum()), n_outlier=int((po > 0.5).sum()), legacy_note='fit_quality (nearest-point distance) is unchanged in /compute-cmd')
     STATE['isofit'] = r
     return _clean_json(r)

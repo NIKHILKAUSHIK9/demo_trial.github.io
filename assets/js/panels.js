@@ -171,6 +171,8 @@
       if (r.dust_warning) msgs.push(esc(r.dust_warning));
       if (r.f_bin_pegged === 'upper' || r.fit_valid === false) msgs.push('Binary fraction sits at its upper limit: A_V, age and distance of this fit are not constrained.');
       if (r.av_pegged) msgs.push(`A_V sits on its ${esc(r.av_pegged)} bound: the bound, not the CMD, set A_V and the distance.`);
+      if (r.fit_valid !== false && !r.av_pegged) msgs.push(`To draw the isochrone with this result, set E(B-V) mode to 'fixed', type ${num(r.E_BV, 3)} and press Apply.`);
+      if (r.n_excluded) msgs.push(`${r.n_excluded} stars were left out of the fit: unreliable BP/RP photometry, white dwarfs, or red dwarfs (M_G > 8) that PARSEC does not reproduce.`);
       root.querySelector('.pn-out').innerHTML = isoProvenance() + warn(msgs) +
         tiles([tile('A<sub>V</sub>', pm(r.A_V, r.A_V_err, 3), `E(B&minus;V) = ${num(r.E_BV, 3)}`), tile('Distance modulus', pm(r.DM, r.DM_err, 3), `d = ${num(r.d_pc, 1)} pc`),
                tile('Binary-sequence fraction', num(r.f_bin, 3), `${r.n_binary_seq ?? '—'} stars with p &gt; 0.5`), tile('Outlier fraction', num(r.f_out, 3), `${r.n_outlier ?? '—'} stars with p &gt; 0.5`)]) +

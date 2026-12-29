@@ -561,6 +561,8 @@
                 </select>
               </div>
 
+              <label class="flex items-start gap-2 text-xs text-gray-400 cursor-pointer"><input type="checkbox" id="input-dust-corr" checked class="mt-0.5 accent-cyan-400"> <span>Scale the SFD dust to the cluster distance <span class="tooltip-trigger" data-tooltip="SFD measures ALL the dust along the line of sight. A nearby cluster has only part of it in front: factor 1 - exp(-d |sin b| / 125 pc). Not used when E(B-V) is typed. An average model: check the result with the likelihood fit (dust source: free)."><i class="fas fa-circle-question text-gray-500 text-[10px]"></i></span></span></label>
+
               <div id="per-star-warning" class="hidden rounded-lg p-2.5 border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-300 space-y-1.5">
                 <p><i class="fas fa-clock mr-1"></i> <strong>Warning:</strong> <code>per_star</code> queries IRSA individually for every member star and is slow.</p>
                 <div class="w-full h-1.5 bg-white/10 rounded-full overflow-hidden">
@@ -641,7 +643,7 @@
             </div>
 
             <div class="rounded-lg p-3 border border-yellow-500/10 bg-yellow-500/[0.03] backdrop-blur-sm">
-              <p class="text-xs text-yellow-400/80"><i class="fas fa-info-circle"></i> SFD gives total line-of-sight column via <a href="https://irsa.ipac.caltech.edu/applications/DUST/" target="_blank" class="underline hover:text-yellow-300">Caltech IRSA Dust</a>. For nearby clusters (&lt;500 pc), use <code>fixed</code> mode override.</p>
+              <p class="text-xs text-yellow-400/80"><i class="fas fa-info-circle"></i> SFD (total dust along the line of sight) is read from <a href="https://irsa.ipac.caltech.edu/applications/DUST/" target="_blank" class="underline hover:text-yellow-300">Caltech IRSA Dust</a> and scaled to the cluster distance with an average dust layer. If a literature E(B-V) exists, type it in <code>fixed</code> mode; close to the Galactic plane (|b| &lt; 5&deg;) always check.</p>
             </div>
 
             <div id="classification-stats" class="hidden rounded-lg p-4 border border-accent-cyan/20 bg-accent-cyan/[0.02] backdrop-blur-sm mt-4">

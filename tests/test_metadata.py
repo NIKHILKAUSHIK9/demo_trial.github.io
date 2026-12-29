@@ -142,7 +142,7 @@ def test_readme_difference_table_matches_code():
     assert not re.search(r'rng\.normal|photometric err', b, re.I), 'README says no photometric errors are injected into the synthetic cluster'
     assert 'IFMR_PIECES = ((0.87, 2.8' in b and '8.2, 0.0835, 0.565))' in b          # README: 0.87 to 8.2 Msun
     api = _read('starnest/api.py')
-    assert "f_bin = float(p.get('f_bin', BIN.F_BIN))" in api and 'BIN.cluster_mass(tab, mle, m_to, f_bin=f_bin)' in api   # README: assumed F_BIN, not measured
+    assert "f_bin = float(p.get('f_bin', BIN.F_BIN))" in api and 'BIN.cluster_mass(tab, mle, m_to, f_bin=f_bin' in api   # README: assumed F_BIN, not measured
 
 
 @pytest.mark.skipif(shutil.which('cffconvert') is None, reason='cffconvert not installed')

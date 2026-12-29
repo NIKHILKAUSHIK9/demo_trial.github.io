@@ -98,7 +98,34 @@
     // StarNest module constants (exact match to gmm.py, extinction_isochrone.py, imf.py)
     const STARNEST_REQUIRED_COLS = ['Plx', 'e_Plx', 'pmRA', 'pmDE', 'e_pmRA', 'e_pmDE', 'Gmag', 'BP-RP', 'RUWE', 'gofAL', 'Nper'];
     const STARNEST_AV_PER_EBV = 2.742;
-    const STARNEST_AG_AV = 0.789, STARNEST_ABP_AV = 1.002, STARNEST_ARP_AV = 0.589;
+    // Colour-dependent Gaia extinction: copy of starnest/ext_law.py (checked by tests/test_ext_law.py). C = (BP-RP)_0, A = A_V;
+    // coefficients of 1, C, C^2, C^3, C^4, A, A^2, A^3, A C, A C^2, A^2 C
+    const EXT_LAW = {
+      C0_RANGE: [-0.47, 3.93], AV_RANGE: [0, 5],
+      COEF: { gaiaEDR3: { G: [0.98538, -0.15476, 0.00683, 0.00399, -0.00055, -0.01516, -0.01039, 0.00155, 0.01253, -0.00122, -0.00038], BP: [1.14595, -0.11631, 0.00066, 0.01239, -0.00206, -0.00687, -0.00727, 0.00104, 0.00803, -0.00114, -0.00018], RP: [0.66632, -0.01942, -0.00031, -0.00318, 0.00064, -0.00084, -0.00371, 0.00051, -6e-05, 0.00022, 2e-05] }, gaiaDR4: { G: [0.98341, -0.14744, 0.00544, 0.0027, -0.00028, -0.01267, -0.01119, 0.00163, 0.01094, -0.0009, -0.00035], BP: [1.14473, -0.11188, -0.00137, 0.01262, -0.00205, -0.00603, -0.00742, 0.00105, 0.00728, -0.00105, -0.00014], RP: [0.66412, -0.02197, 0.00176, -0.00398, 0.00075, -0.00063, -0.00389, 0.00052, -7e-05, 0.00016, 7e-05] } }
+    };
+    const DUST_SCALE_HEIGHT_PC = 125.0;                       // SFD total column -> column in front of the cluster: 1 - exp(-d |sin b| / h)
+    function extRatios(c0, av, photsys) {                      // -> [k_G, k_BP, k_RP]
+      const clip = (v, r) => Math.min(Math.max(v, r[0]), r[1]), c = clip(c0, EXT_LAW.C0_RANGE), a = clip(av, EXT_LAW.AV_RANGE);
+      const x = [1, c, c * c, c ** 3, c ** 4, a, a * a, a ** 3, a * c, a * c * c, a * a * c], co = EXT_LAW.COEF[photsys] || EXT_LAW.COEF.gaiaEDR3;
+      return ['G', 'BP', 'RP'].map(b => co[b].reduce((s, k, i) => s + k * x[i], 0));
+    }
+    function extForStar(cObs, av, photsys) {                   // -> { ag, abp, arp } of a star with observed colour cObs (solves for its intrinsic colour)
+      if (!Number.isFinite(cObs)) { const k = extRatios(1.4, av, photsys); return { ag: k[0] * av, abp: k[1] * av, arp: k[2] * av }; }
+      let c0 = cObs - 0.413 * av, k = extRatios(c0, av, photsys);
+      for (let i = 0; i < 40; i++) { const n = cObs - (k[1] - k[2]) * av; k = extRatios(n, av, photsys); if (Math.abs(n - c0) < 1e-6) break; c0 = n; }
+      return { ag: k[0] * av, abp: k[1] * av, arp: k[2] * av };
+    }
+    function releasePhotsys() { const r = window.StarnestRelease ? window.StarnestRelease.current().release : null; return r === 'DR4' ? 'gaiaDR4' : 'gaiaEDR3'; }
+    function dustFactor(dPc, raDeg, deDeg) {
+      const q = Math.PI / 180, sb = Math.sin(deDeg * q) * Math.sin(27.12825 * q) + Math.cos(deDeg * q) * Math.cos(27.12825 * q) * Math.cos((raDeg - 192.85948) * q);
+      return 1 - Math.exp(-Math.abs(dPc * sb) / DUST_SCALE_HEIGHT_PC);
+    }
+    function raMedian(ra) {                                    // median right ascension, correct across RA = 0/360
+      const v = ra.filter(Number.isFinite); if (!v.length) return NaN;
+      const wrap = Math.max(...v) - Math.min(...v) > 180;
+      return medianOf(wrap ? v.map(x => (x < 180 ? x + 360 : x)) : v) % 360;
+    }
     const STARNEST_BPRP0_RANGE = [-0.8, 5.0];
     const STARNEST_LOGAGE_FLOOR = 6.6;
     const STARNEST_MIN_MASSES = 20;
@@ -356,9 +383,8 @@
         const bprp = getVal(copy, ['BP-RP', 'bp_rp', 'bprp']);
 
         const extAv = Number.isFinite(av) ? av : 0;
-        const extG = Number.isFinite(ag) ? ag : extAv * STARNEST_AG_AV;
-        const extBP = extAv * STARNEST_ABP_AV;
-        const extRP = extAv * STARNEST_ARP_AV;
+        const ext = extForStar(Number.isFinite(bpmag) && Number.isFinite(rpmag) ? bpmag - rpmag : bprp, extAv, releasePhotsys());
+        const extG = Number.isFinite(ag) ? ag : ext.ag, extBP = ext.abp, extRP = ext.arp;
 
         if (!Number.isFinite(mg) && Number.isFinite(gmag)) mg = gmag - distMod - extG;
         if (!Number.isFinite(bprpCorr)) {
@@ -707,7 +733,7 @@
         const m = xml.match(/<message>([\s\S]*?)<\/message>/i);
         throw new CmdRequestError('IRSA Dust answered with an error: ' + (m ? m[1].trim() : xml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 200)));
       }
-      const m = xml.match(/<meanValueSFD>\s*([-+0-9.eE]+)/i);          // = astroquery column 'ext SFD mean' (mean over the IRSA region, >= 2 deg)
+      const m = xml.match(/<meanValueSFD>\s*([-+0-9.eE]+)/i);          // = astroquery column 'ext SFD mean' (mean within 5 arcmin of the position)
       if (!m || !Number.isFinite(parseFloat(m[1]))) throw new CmdRequestError('IRSA reply has no <meanValueSFD> value: ' + xml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 200));
       return parseFloat(m[1]);
     }
@@ -734,7 +760,7 @@
       const fin = a => a.filter(Number.isFinite);
       if (!fin(ra).length || !fin(de).length) throw new Error('No RA/Dec columns in the members file: IRSA needs coordinates.');
       if (mode === 'center') {
-        const cell = bnetCell(medianOf(fin(ra)), medianOf(fin(de)));
+        const cell = bnetCell(raMedian(ra), medianOf(fin(de)));
         const had = BNET.irsa.has(cell.join(','));
         const v = await bnetIrsaCached(cell, cacheOnly);
         return { values: rows.map(() => v), queries: had ? 0 : 1, failed: 0 };
@@ -898,13 +924,16 @@
     // distance (mag, CMD plane) from each star to the nearest point of the polyline isochrone
     function bnetFitQuality(color, mag, ic, im, near) {
       near = near === undefined ? BNET_CFG.FIT_NEAR_MAG : near;
-      const pts = []; for (let i = 0; i < ic.length; i++) if (Number.isFinite(ic[i]) && Number.isFinite(im[i])) pts.push([ic[i], im[i]]);
+      const runs = [[]]; for (let i = 0; i < ic.length; i++) { if (Number.isFinite(ic[i]) && Number.isFinite(im[i])) runs[runs.length - 1].push([ic[i], im[i]]); else if (runs[runs.length - 1].length) runs.push([]); }   // null = break in the curve
       const st = []; for (let i = 0; i < color.length; i++) if (Number.isFinite(color[i]) && Number.isFinite(mag[i])) st.push([color[i], mag[i]]);
-      if (!st.length || pts.length < 3) return { n: st.length, median: null, rms: null, frac_near: null, near };
-      const s = [0]; for (let i = 1; i < pts.length; i++) s.push(s[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
-      const N = 3000, dx = [], dy = [], xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
-      if (s[s.length - 1] > 0) for (let k = 0; k < N; k++) { const t = s[s.length - 1] * k / (N - 1); dx.push(bnetInterp(t, s, xs)); dy.push(bnetInterp(t, s, ys)); }
-      else { dx.push(xs[0]); dy.push(ys[0]); }
+      if (!st.length || runs.reduce((a, r) => a + r.length, 0) < 3) return { n: st.length, median: null, rms: null, frac_near: null, near };
+      const N = 3000, dx = [], dy = [];
+      runs.filter(r => r.length).forEach(pts => {
+        const s = [0]; for (let i = 1; i < pts.length; i++) s.push(s[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+        const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+        if (s[s.length - 1] > 0) for (let k = 0; k < N; k++) { const t = s[s.length - 1] * k / (N - 1); dx.push(bnetInterp(t, s, xs)); dy.push(bnetInterp(t, s, ys)); }
+        else { dx.push(xs[0]); dy.push(ys[0]); }
+      });
       const d = st.map(([c, m]) => { let best = Infinity; for (let k = 0; k < dx.length; k++) { const v = (c - dx[k]) ** 2 + (m - dy[k]) ** 2; if (v < best) best = v; } return Math.sqrt(best); });
       return { n: d.length, median: medianOf(d), rms: Math.sqrt(d.reduce((a, v) => a + v * v, 0) / d.length), frac_near: d.filter(v => v <= near).length / d.length, near };
     }
@@ -1174,16 +1203,24 @@
         const dPc = Number.isFinite(medPlx) ? (1000.0 / medPlx) : Math.pow(10, ((params.dist_mod || 7.66) + 5) / 5);
         const clusterDm = 5.0 * Math.log10(dPc) - 5.0;
 
+        // passbands first: they decide the extinction coefficients as well as the isochrone
+        const relNow = window.StarnestRelease ? window.StarnestRelease.current().release : null;
+        const phot = bnetResolvePhotsys(params.photsys, srcName === 'members_latest.csv' ? relNow : null, Object.keys(rows[0] || {}));
+        if (phot.warn) notes.push('WARNING: ' + phot.warn);
+        const raC = raMedian(rows.map(r => getVal(r, BNET_CFG.RA_KEYS))), deC = medianOf(rows.map(r => getVal(r, BNET_CFG.DE_KEYS)).filter(Number.isFinite));
+        const dustCorr = !!irsaVals && params.dust_distance_corr !== false && Number.isFinite(raC) && Number.isFinite(deC);
+        const dustFac = dustCorr ? dustFactor(dPc, raC, deC) : 1;         // SFD = total column; keep the part in front of the cluster
+
         const enriched = rows.map((r, idx) => {
           const copy = { ...r, _idx: idx };
           // per-star E(B-V): IRSA cell value > a column carried by the FILE (per_star only) > the typed value
           const fileEbv = getVal(r, ['E_BV', 'Extinction']);
-          const rowEbv = irsaVals ? irsaVals[idx] : ((mode === 'per_star' && Number.isFinite(fileEbv)) ? fileEbv : ebvTyped);
+          const rowEbv = irsaVals ? irsaVals[idx] * dustFac : ((mode === 'per_star' && Number.isFinite(fileEbv)) ? fileEbv : ebvTyped);
           const rowAv = STARNEST_AV_PER_EBV * rowEbv;
           copy.E_BV = Number(rowEbv.toFixed(4));
-          copy.A_G = Number((STARNEST_AG_AV * rowAv).toFixed(4));
-          copy.A_BP = Number((STARNEST_ABP_AV * rowAv).toFixed(4));
-          copy.A_RP = Number((STARNEST_ARP_AV * rowAv).toFixed(4));
+          const bpO = getVal(copy, ['BPmag', 'phot_bp_mean_mag']), rpO = getVal(copy, ['RPmag', 'phot_rp_mean_mag']);
+          const ext = extForStar(Number.isFinite(bpO) && Number.isFinite(rpO) ? bpO - rpO : getVal(copy, ['BP-RP', 'bp_rp']), rowAv, phot.key);
+          copy.A_G = Number(ext.ag.toFixed(4)); copy.A_BP = Number(ext.abp.toFixed(4)); copy.A_RP = Number(ext.arp.toFixed(4));
 
           const rPlx = getVal(copy, ['Plx', 'parallax', 'plx']) - plxZp;
           const dm = useClusterDm
@@ -1227,13 +1264,10 @@
         const eMean = eList.reduce((a, v) => a + v, 0) / eList.length;
         const eStd = Math.sqrt(eList.reduce((a, v) => a + (v - eMean) ** 2, 0) / eList.length);
         const avMean = STARNEST_AV_PER_EBV * eMean;
-        wf.extinction = { E_BV_mean: eMean, E_BV_std: eStd, A_V_mean: avMean, A_G: STARNEST_AG_AV * avMean, A_BP: STARNEST_ABP_AV * avMean,
-                          A_RP: STARNEST_ARP_AV * avMean, AV_PER_EBV: STARNEST_AV_PER_EBV, DM: clusterDm, d_pc: dPc };
+        wf.extinction = { E_BV_mean: eMean, E_BV_std: eStd, A_V_mean: avMean, A_G: medianOf(enriched.map(r => r.A_G)), A_BP: medianOf(enriched.map(r => r.A_BP)),
+                          A_RP: medianOf(enriched.map(r => r.A_RP)), ext_law: 'cmd', E_BV_map: eMean / dustFac, dust_factor: dustFac, dust_corrected: dustCorr, AV_PER_EBV: STARNEST_AV_PER_EBV, DM: clusterDm, d_pc: dPc };
 
         // ---- step 4: PARSEC from CMD 3.9 (direct browser fetch); the MEAN A_V is forwarded ----
-        const relNow = window.StarnestRelease ? window.StarnestRelease.current().release : null;
-        const phot = bnetResolvePhotsys(params.photsys, srcName === 'members_latest.csv' ? relNow : null, Object.keys(rows[0] || {}));
-        if (phot.warn) notes.push('WARNING: ' + phot.warn);
         const avSend = handling === 'reddened' ? Number(avMean.toFixed(3)) : 0.0;
         let iso0 = null, isoPlot = null, check = null, used = null;
         try {
@@ -1265,7 +1299,12 @@
         let isochrone = { color: [], mag: [], rows: [], source: 'none' };
         if (isoPlot) {
           const keep = []; for (let i = 0; i < isoPlot.n; i++) if (!isoPlot.label || isoPlot.label[i] <= BNET_CFG.ISO_MAX_LABEL) keep.push(i);
-          const icol = keep.map(i => isoPlot.G_BPmag[i] - isoPlot.G_RPmag[i]), imag = keep.map(i => isoPlot.Gmag[i]);
+          const icol = [], imag = [];
+          keep.forEach((i, k) => {
+            const c = isoPlot.G_BPmag[i] - isoPlot.G_RPmag[i], m = isoPlot.Gmag[i], p = keep[k - 1];
+            if (k && isoPlot.label && isoPlot.label[i] === 4 && isoPlot.label[p] < 4 && Math.hypot(m - imag[imag.length - 1], c - icol[icol.length - 1]) > 0.5) { icol.push(null); imag.push(null); }   // helium flash: no line from the RGB tip to the clump
+            icol.push(c); imag.push(m);
+          });
           isochrone = { color: icol, mag: imag, rows: [], source: 'parsec' };
           const okm = enriched.filter(r => r.bprp_corr_ok && r.Star_Type !== 'White Dwarf');
           wf.fit = { state: 'done', plane: reddened ? 'reddened (observed colour, G-DM)' : 'de-reddened', ...bnetFitQuality(okm.map(r => r[cx]), okm.map(r => r[my]), icol, imag) };
@@ -2308,11 +2347,11 @@
         return;
       }
       const ir = wf.irsa || {}, ex = wf.extinction || {}, pa = wf.parsec || {}, ft = wf.fit || {};
-      if (ir.state === 'done') set(2, ir.failed ? 'warn' : 'done', `E(B-V)<sub>SFD</sub> mean ${f(ex.E_BV_mean, 4)} &plusmn; ${f(ex.E_BV_std, 4)}<br>${ir.queries} IRSA call(s)${ir.failed ? `, ${ir.failed} failed (${ir.dropped_stars} stars dropped)` : ''}`);
+      if (ir.state === 'done') set(2, ir.failed ? 'warn' : 'done', `E(B-V) used ${f(ex.E_BV_mean, 4)} &plusmn; ${f(ex.E_BV_std, 4)}<br>${ir.queries} IRSA call(s)${ir.failed ? `, ${ir.failed} failed (${ir.dropped_stars} stars dropped)` : ''}`);
       else if (ir.state === 'manual') set(2, 'done', `typed E(B-V) ${f(ex.E_BV_mean, 4)}<br>IRSA not used (fixed)`);
       else if (ir.state === 'failed') set(2, 'failed', `<span class="text-red-300">${escapeHTML(String(ir.error || 'failed')).slice(0, 400)}</span><br>typed E(B-V) ${f(ex.E_BV_mean, 4)} used instead`);
       else set(2, 'pending', 'not queried yet<br>press Apply');
-      set(3, 'done', `A_V ${f(ex.A_V_mean)} (${f(ex.AV_PER_EBV, 3)}&times;E)<br>A_G ${f(ex.A_G)} A_BP ${f(ex.A_BP)} A_RP ${f(ex.A_RP)}`);
+      set(3, 'done', `${ex.dust_corrected ? `SFD total ${f(ex.E_BV_map)} &times; ${f(ex.dust_factor, 2)} (dust in front of the cluster)<br>` : ''}A_V ${f(ex.A_V_mean)} (${f(ex.AV_PER_EBV, 3)}&times;E)<br>median A_G ${f(ex.A_G)} A_BP ${f(ex.A_BP)} A_RP ${f(ex.A_RP)}`);
       if (pa.state === 'done') {
         const chk = pa.check;
         const chkTxt = chk && chk.ok === false ? `<br><span class="text-amber-400">${escapeHTML(chk.message)}</span>` : (chk && chk.ok ? '<br>reddening check OK' : '');
@@ -2448,6 +2487,7 @@
         av: Number.isFinite(ebvInput) ? STARNEST_AV_PER_EBV * ebvInput : 0.41,
         iso_extinction: document.getElementById('input-iso-ext').value,
         photsys: document.getElementById('input-photsys').value,
+        dust_distance_corr: document.getElementById('input-dust-corr').checked,
         allow_network: userClick
       };
 
@@ -2479,7 +2519,7 @@
           const warnBox = document.getElementById('iso-colour-warning');
           const warnTxt = document.getElementById('iso-colour-warning-text');
           if (fracOk < 0.9) {
-            warnTxt.textContent = `Only ${(fracOk * 100).toFixed(1)}% of member stars fall within the plausible intrinsic colour range (-0.8 ≤ (BP-RP)₀ ≤ 5.0). SFD gives total line-of-sight extinction and over-corrects nearby clusters (< ~500 pc). Switch E(B-V) Mode to 'fixed' and enter a lower manual E(B-V).`;
+            warnTxt.textContent = `Only ${(fracOk * 100).toFixed(1)}% of member stars fall within the plausible intrinsic colour range (-0.8 ≤ (BP-RP)₀ ≤ 5.0). The E(B-V) is probably too high for this cluster. Switch E(B-V) Mode to 'fixed' and enter a lower manual E(B-V).`;
             warnBox.classList.remove('hidden');
           } else {
             warnBox.classList.add('hidden');
@@ -3292,7 +3332,7 @@
       document.getElementById('btn-iso-types-none').addEventListener('click', () => { document.querySelectorAll('.iso-type-cb').forEach(cb => { cb.checked = false; }); renderIsoCMD(); });
 
       document.getElementById('btn-apply-extinction').addEventListener('click', () => computeCMDPlot({ user: true }));
-      ['input-iso-ext', 'input-photsys'].forEach(id => document.getElementById(id).addEventListener('change', () => { if (getTaskFilename('isochrone')) computeCMDPlot(); }));
+      ['input-iso-ext', 'input-photsys', 'input-dust-corr'].forEach(id => document.getElementById(id).addEventListener('change', () => { if (getTaskFilename('isochrone')) computeCMDPlot(); }));
       document.getElementById('btn-download-parsec-dat').addEventListener('click', () => {
         if (localStore.engine === 'python') apiOpen('/download-parsec');
         else if (localStore.parsec && localStore.parsec.text) {

@@ -543,7 +543,54 @@
       return { resp, ll };
     }
 
-    function gmmSingleRun(X, K, rng, maxIter, tol, reg) {
+    // Densest, mutually separated clumps of the standardised window (mirrors _dense_cores in gmm.py): random starts can all miss a tight cluster in a rich field.
+    // rm[i] = distance of star i to its GMM_DENSE_NEIGHBOURS-th neighbour (itself included); smallest rm = densest clump; its surroundings are then blanked.
+    function gmmDenseCores(X, nCores = GMM_N_DENSE_STARTS, m = GMM_DENSE_NEIGHBOURS) {
+      const N = X.length;
+      if (nCores < 1 || N <= m) return [];
+      const order = Array.from({ length: N }, (_, i) => i).sort((a, b) => X[a][0] - X[b][0]);       // sorted in pmRA: only a narrow strip has to be searched
+      const pos = new Array(N); order.forEach((i, p) => { pos[i] = p; });
+      const near = i => {
+        const best = [];                                                                             // m nearest [d2, index], ascending
+        const add = j => {
+          const d2 = (X[j][0] - X[i][0]) ** 2 + (X[j][1] - X[i][1]) ** 2 + (X[j][2] - X[i][2]) ** 2;
+          if (best.length === m && d2 >= best[m - 1][0]) return;
+          let q = best.length; while (q > 0 && best[q - 1][0] > d2) q--;
+          best.splice(q, 0, [d2, j]); if (best.length > m) best.pop();
+        };
+        add(i);
+        const p = pos[i], full = j => best.length === m && (X[j][0] - X[i][0]) ** 2 > best[m - 1][0];
+        for (let a = p - 1, b = p + 1, goA = true, goB = true; goA || goB; a--, b++) {
+          goA = goA && a >= 0 && !full(order[a]); goB = goB && b < N && !full(order[b]);
+          if (goA) add(order[a]);
+          if (goB) add(order[b]);
+        }
+        return best;
+      };
+      const nb = X.map((_, i) => near(i)), rm = nb.map(b => Math.sqrt(b[m - 1][0]));
+      const used = new Array(N).fill(false), cores = [];
+      for (const i of Array.from({ length: N }, (_, k) => k).sort((a, b) => rm[a] - rm[b])) {
+        if (used[i]) continue;
+        cores.push(nb[i].map(e => e[1]));
+        if (cores.length === nCores) break;
+        for (let j = 0; j < N; j++) if (Math.hypot(X[j][0] - X[i][0], X[j][1] - X[i][1], X[j][2] - X[i][2]) < GMM_DENSE_SEPARATION * rm[i]) used[j] = true;
+      }
+      return cores;
+    }
+
+    // core = null: k-means++ start; core = star indices: component 0 starts on that clump, k-means groups of the other stars fill the remaining K - 1
+    function gmmSingleRun(Xall, K, rng, maxIter, tol, reg, core = null) {
+      let lab;
+      if (core) {
+        const inCore = new Set(core), rest = Xall.map((_, i) => i).filter(i => !inCore.has(i));
+        const sub = K > 2 ? gmmKmeansLabels(rest.map(i => Xall[i]), K - 1, rng) : rest.map(() => 0);
+        lab = new Array(Xall.length).fill(0);
+        rest.forEach((i, q) => { lab[i] = 1 + sub[q]; });
+      } else lab = gmmKmeansLabels(Xall, K, rng);
+      return gmmRunFromLabels(Xall, K, lab, maxIter, tol, reg);
+    }
+
+    function gmmKmeansLabels(X, K, rng) {
       const N = X.length;
       // k-means++ seeding, then a few Lloyd steps -> hard responsibilities (as scikit-learn's default init)
       const cent = [[...X[Math.floor(rng() * N)]]];
@@ -565,6 +612,11 @@
         for (let n = 0; n < N; n++) { const s = sums[lab[n]]; s[0] += X[n][0]; s[1] += X[n][1]; s[2] += X[n][2]; s[3]++; }
         for (let k = 0; k < K; k++) if (sums[k][3] > 0) cent[k] = [sums[k][0] / sums[k][3], sums[k][1] / sums[k][3], sums[k][2] / sums[k][3]];
       }
+      return lab;
+    }
+
+    function gmmRunFromLabels(X, K, lab, maxIter, tol, reg) {
+      const N = X.length;
       let resp = Array.from({ length: N }, (_, n) => { const r = new Array(K).fill(0); r[lab[n]] = 1; return r; });
       let params = gmmMStep(X, resp, K, reg);
       let prev = -Infinity, iters = 0, converged = false;
@@ -581,13 +633,14 @@
 
     // GMM_N_INIT / GMM_TOL / GMM_MAX_ITER mirror N_INIT / GMM_TOL / GMM_MAX_ITER in gmm.py (tight tol: EM must reach the true optimum or members/non-members shift)
     const GMM_N_INIT = 5, GMM_TOL = 1e-6, GMM_MAX_ITER = 1000, GMM_REG = 1e-6;
+    const GMM_N_DENSE_STARTS = 3, GMM_DENSE_NEIGHBOURS = 15, GMM_DENSE_SEPARATION = 4;      // = N_DENSE_STARTS / DENSE_NEIGHBOURS / DENSE_SEPARATION in gmm.py
     const GMM_COLAB_TOL = 1e-3, GMM_COLAB_MAX_ITER = 100;   // sklearn GaussianMixture defaults = what the Colab script uses; 'converged' option uses GMM_TOL / GMM_MAX_ITER
     const GMM_MIN_STARS_PER_COMPONENT = 5;    // = MIN_COMPONENT_STARS in gmm.py. A 3-D covariance needs > 3 points to be full-rank; fewer = collapsed likelihood spike
-    function fitFullGMM3D(scaled, K, nInit = GMM_N_INIT, maxIter = GMM_MAX_ITER, tol = GMM_TOL, reg = GMM_REG) {
+    function fitFullGMM3D(scaled, K, nInit = GMM_N_INIT, maxIter = GMM_MAX_ITER, tol = GMM_TOL, reg = GMM_REG, cores = []) {
       const N = scaled.length;
       let best = null;
-      for (let r = 0; r < nInit; r++) {
-        const run = gmmSingleRun(scaled, K, mulberry32(42 + 1000 * K + r), maxIter, tol, reg);
+      for (let r = 0; r < nInit + (K > 1 ? cores.length : 0); r++) {
+        const run = gmmSingleRun(scaled, K, mulberry32(42 + 1000 * K + r), maxIter, tol, reg, r < nInit ? null : cores[r - nInit]);
         // a component sitting on a handful of stars has a near-singular covariance -> huge density -> BIC "wins" -> tiny fake cluster
         if (Math.min(...run.params.pis) * N < GMM_MIN_STARS_PER_COMPONENT) continue;
         if (!best || run.ll > best.ll) best = run;
@@ -1036,7 +1089,7 @@
           throw new Error('Zero variance in a GMM feature column.');
         }
 
-        const scaled = validFeatRows.map((_, i) => [
+        const scaledRow = validFeatRows.map((_, i) => [
           (pmraArr[i] - med0) / std0,
           (pmdeArr[i] - med1) / std1,
           (plxArr[i] - med2) / std2
@@ -1045,10 +1098,15 @@
         const bicMap = {}, kTable = [];
         const useConverged = params.gmm_opt === 'converged';
         const optTol = useConverged ? GMM_TOL : GMM_COLAB_TOL, optIter = useConverged ? GMM_MAX_ITER : GMM_COLAB_MAX_ITER;
+        // fixed star order (as in gmm.py): the result cannot depend on the row order of the file; probabilities are mapped back to the rows afterwards
+        const starOrder = scaledRow.map((_, i) => i);
+        if (useConverged) starOrder.sort((a, b) => scaledRow[a][2] - scaledRow[b][2] || scaledRow[a][1] - scaledRow[b][1] || scaledRow[a][0] - scaledRow[b][0]);
+        const scaled = starOrder.map(i => scaledRow[i]);
+        const cores = useConverged ? gmmDenseCores(scaled) : [];
         let bestModel = null;
         for (let kk = kLo; kk <= kHi; kk++) {
           await new Promise(res => setTimeout(res, 0));     // let the loading spinner repaint between K fits (tight-tol EM takes seconds)
-          const m = fitFullGMM3D(scaled, kk, GMM_N_INIT, optIter, optTol);   // 'colab' = sklearn stock stop rule (tol 1e-3, 100 it); 'converged' = tol 1e-6, 1000 it
+          const m = fitFullGMM3D(scaled, kk, GMM_N_INIT, optIter, optTol, GMM_REG, cores);   // 'colab' = sklearn stock stop rule (tol 1e-3, 100 it); 'converged' = tol 1e-6, 1000 it
           bicMap[kk] = Number.isFinite(m.bic) ? m.bic : null;
           if (m.probs) {                                   // robustness table: the member count this K would give (cluster = smallest det)
             const nm = m.probs.filter(q => q >= cutoff).length, nn = m.probs.filter(q => q <= 1 - cutoff).length;
@@ -1058,7 +1116,8 @@
         }
         if (!bestModel) throw new Error(`GMM: every K in ${kLo}..${kHi} produced a component with < ${GMM_MIN_STARS_PER_COMPONENT} stars (only ${validFeatRows.length} stars in the window). Widen the distance half-width or relax the quality cuts.`);
 
-        validFeatRows.forEach((r, i) => {
+        starOrder.forEach((row, i) => {
+          const r = validFeatRows[row];
           r.PMemb = bestModel.probs[i];          // unrounded: rounding to 6 dp flipped stars sitting exactly on the cutoff
           r.gmm_label = r.PMemb >= cutoff ? 1 : 0;
         });
@@ -2904,7 +2963,8 @@
             const m = data.imf.meta;
             document.getElementById('imf-meta-summary').textContent =
               `N=${m.n_masses} | ${m.n_bins} bins (ΔlogM=${Number(m.bin_width_dex).toFixed(3)} dex) | ${m.n_fit_bins} complete bins (N_fit=${m.n_in_fit})` +
-              (m.n_excluded_evolved ? ` | ${m.n_excluded_evolved} evolved stars excluded` : '');
+              (m.n_excluded_evolved ? ` | ${m.n_excluded_evolved} evolved stars excluded` : '') +
+              (m.limit_warning ? ` | WARNING: ${m.limit_warning}` : '');          // limit not measured, or far below the lowest fitted mass -> Gamma not usable as is
           }
         }
 

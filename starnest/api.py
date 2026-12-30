@@ -67,7 +67,7 @@ MAX_UPLOAD_MB = int(os.environ.get('STARNEST_MAX_UPLOAD_MB', 50))     # the publ
 
 def _new_state() -> dict:
     return dict(files={}, members=None, analysis=None, iso=None, parsec=None, imf_bins=None, imf_chi2=None, name='Cluster',
-                completeness=None, file_info={}, iso0=None, ext=None, gmm_diag=None, gmm_res=None, binaries=None, velocities=None, dynamics=None, isofit=None, imf_res=None, iso_stale=None, release=None)
+                completeness=None, file_info={}, iso0=None, ext=None, gmm_diag=None, gmm_res=None, binaries=None, velocities=None, dynamics=None, isofit=None, imf_res=None, iso_stale=None, release=None, fit_min_override=None)
 
 
 _SESSIONS: dict = {}                                           # sid -> {'s': state dict, 't': last use}
@@ -358,7 +358,7 @@ def run_gmm(req: RunGmmReq):
     STATE['epoch'] = finfo.get('epoch')                                       # astrometric epoch of the raw file (J2016.0 / J2017.5), shown on kinematics outputs
     STATE['iso0'], STATE['ext'], STATE['iso_stale'] = None, None, None
     STATE['gmm_res'], STATE['binaries'], STATE['velocities'], STATE['dynamics'], STATE['isofit'], STATE['imf_res'] = res, None, None, None, None, None
-    STATE['imf_bins'], STATE['imf_chi2'], STATE['gmm_diag'] = None, None, None
+    STATE['imf_bins'], STATE['imf_chi2'], STATE['gmm_diag'], STATE['fit_min_override'] = None, None, None, None
     # measured completeness: quality-cut survivors / raw stars, both inside the same distance window (see gmm.completeness_curve)
     raw_win = GMM.distance_window(raw, _pv(p, 'distance_lit', 341.0), _pv(p, 'half_width', 195.5), zp)
     clean_win = res.working
@@ -384,7 +384,7 @@ def run_gmm(req: RunGmmReq):
                      field_color=field[col].tolist(), field_gmag=field[g].tolist()),
         stats=dict(n_input=len(clean), total=s['n_in_window'], n_fit=s['n_fit'], k=s['k'], bic={str(k): v for k, v in res.bic.items()},
                    cluster_component=res.cluster_component, components=res.components, k_table=res.k_table,
-                   methods=dict(engine='scikit-learn ' + sklearn.__version__ + ' GaussianMixture(full)', optimizer=optimizer_used, tol=(GMM.GMM_TOL if optimizer_used == 'converged' else 1e-3), max_iter=(GMM.GMM_MAX_ITER if optimizer_used == 'converged' else 100), n_init=GMM.N_INIT, reg_covar=1e-6, random_state=GMM.RANDOM_STATE, k_mode=('fixed' if p.get('k') else 'BIC over 2..6'), cutoff=_pv(p, 'cutoff', 0.5), distance_lit=_pv(p, 'distance_lit', 341.0), half_width=_pv(p, 'half_width', 195.5), plx_zp=zp), members=s['n_members'], field=s['n_non_members'], threshold=_pv(p, 'cutoff', 0.5),
+                   methods=dict(engine='scikit-learn ' + sklearn.__version__ + ' GaussianMixture(full)', optimizer=optimizer_used, tol=(GMM.GMM_TOL if optimizer_used == 'converged' else 1e-3), max_iter=(GMM.GMM_MAX_ITER if optimizer_used == 'converged' else 100), n_init=GMM.N_INIT, n_dense_starts=(GMM.N_DENSE_STARTS if optimizer_used == 'converged' else 0), reg_covar=1e-6, random_state=GMM.RANDOM_STATE, k_mode=('fixed' if p.get('k') else 'BIC over 2..6'), cutoff=_pv(p, 'cutoff', 0.5), distance_lit=_pv(p, 'distance_lit', 341.0), half_width=_pv(p, 'half_width', 195.5), plx_zp=zp), members=s['n_members'], field=s['n_non_members'], threshold=_pv(p, 'cutoff', 0.5),
                    mss_metric=round(s['mss'], 4), median_plx=round(s['median_plx'], 4) if math.isfinite(s['median_plx']) else 0,
                    distance_from_members_pc=round(dist, 1) if math.isfinite(dist) else 0,
                    release=release, quality_preset=preset_name, quality_used={k: v for k, v in q.items() if k not in ('E_PMRA_MAX', 'E_PMDE_MAX')},
@@ -505,7 +505,7 @@ def compute_cmd(req: ComputeCmdReq):
                 if c in prev['df']:
                     d[c] = prev['df'][c].to_numpy()
         else:                                                     # masses / distance changed: everything derived from them is stale
-            for k in ('binaries', 'velocities', 'dynamics', 'isofit', 'imf_res', 'imf_bins', 'imf_chi2'):
+            for k in ('binaries', 'velocities', 'dynamics', 'isofit', 'imf_res', 'imf_bins', 'imf_chi2', 'fit_min_override'):
                 STATE[k] = None
         STATE['analysis'] = dict(src=p['members_filename'], df=d)
         STATE['iso0'] = iso0                                # intrinsic (A_V=0) isochrone: G_lim -> mass conversion in /compute-imf
@@ -609,6 +609,9 @@ def compute_imf(req: ImfReq):
         c = d['MC_CompMass'].to_numpy(float)
         comp = c[np.isfinite(c) & (c >= lo) & (c <= hi)]
     logm_lim, lim = _fit_limit(p, a_src)
+    if a_src is not None and p.get('fit_min_logM') != STATE['fit_min_override']:           # the user moved (or released) the limit: M_T must follow the same limit
+        STATE['fit_min_override'] = p.get('fit_min_logM')
+        _refresh_binary_mass(a_src)
     method = p.get('method') or IMF.METHOD
     try:
         r = IMF.compute_imf(prim, comp, fit_min_logm=logm_lim, n_bins=p.get('bins'), method=method)
@@ -639,6 +642,7 @@ def compute_imf(req: ImfReq):
                   n_fit_bins=m['n_fit_bins'], n_in_fit=m['n_in_fit'], fit_min_logm=m['fit_min_logm'],
                   n_excluded_evolved=n_excl, n_excluded_approx_ml=n_approx, m_range=[round(m['m_range'][0], 3), round(m['m_range'][1], 2)],
                   method=m['method'], stat=m['stat'], fit_min_source=lim['source'], g_lim=lim['g_lim'], m_min=lim['m_min'], limit_note=lim['note'],
+                  limit_warning=IMF.lower_edge_warning(m['mle'], lim['source']),
                   mle=m['mle'], binned=m['binned']),
         bins_table=r.bins.to_dict('records'),
         chi2_table=r.chi2.sort_values('red_chi2').round(3).to_dict('records'),
@@ -735,29 +739,21 @@ def gmm_diagnostics(req: GmmDiagReq):
     return _clean_json(out)
 
 
-@app.post(API_PREFIX + '/compute-binaries')
-def compute_binaries(req: BinariesReq):
-    """Monte-Carlo masses with unresolved binaries (binaries.py) + total cluster mass."""
-    p = req.model_dump(exclude_unset=True)
-    d, iso0, ext = _stage2(p['filename'])
-    a = STATE['analysis']
-    a_src = a['src'] if a is not None and a['src'] == p['filename'] else None
-    iso_ms = iso0[iso0['label'].isin([0, 1])] if 'label' in iso0 else iso0       # PMS + MS only: evolved giants are not matched to MS masses
-    f_bin = float(p.get('f_bin', BIN.F_BIN))
-    try:
-        iso_red = LAW.redden(iso_ms, ext['A_V'], ext.get('photsys'), ext.get('law'))          # each component star is dimmed by its own k_band before fluxes are added
-        tab = BIN.assign_masses(d, iso_red, ext['DM'], 0.0, 0.0, 0.0, n_synth=int(p.get('n_synth', BIN.N_SYNTH)),
-                                f_bin=f_bin, n_mc=int(p.get('n_mc', BIN.N_MC)), seed=int(p.get('seed', BIN.BIN_SEED)))
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    mass = None
-    note = ''
+def _iso_ms(iso0: pd.DataFrame) -> pd.DataFrame:
+    return iso0[iso0['label'].isin([0, 1])] if 'label' in iso0 else iso0         # PMS + MS only: evolved giants are not matched to MS masses
+
+
+def _binary_mass(tab: pd.DataFrame, d: pd.DataFrame, f_bin: float, lim_req: dict, a_src: str | None):
+    """Total cluster mass from the binary table -> (mass dict | None, note).
+    TERMINOLOGY: lim_req = {'fit_min_logM': x} when the user set the completeness limit, {} = measured limit. The unseen mass is extrapolated from the
+    slope ABOVE this limit, so M_T must use the same limit as the mass function (UPK 166: 1344 Msun with the wrong one, 406 with the right one)."""
+    iso_ms = _iso_ms(STATE['iso0'])
     prim = tab['MC_Mass'].to_numpy(float)
     if 'Star_Type' in d:
         prim = prim[~d['Star_Type'].isin(EVOLVED_TYPES).to_numpy()]
     prim = prim[np.isfinite(prim)]
     try:
-        logm, lim = _fit_limit({}, a_src)
+        logm, lim = _fit_limit(lim_req, a_src)
         mle = IMF.mle_slope(prim, 10 ** logm, seed=IMF.BOOT_SEED)
         m_to = float(iso_ms.loc[iso_ms['label'] == 1, 'Mass'].max()) if 'label' in iso_ms else float(iso_ms['Mass'].max())
         if not np.isfinite(m_to):                                        # isochrone without label 1 rows
@@ -766,13 +762,42 @@ def compute_binaries(req: BinariesReq):
         m_giant = float(np.nansum(d['MC_Mass'].to_numpy(float)[giants])) if 'MC_Mass' in d else 0.0      # giants have no main-sequence match: isochrone mass
         mass = BIN.cluster_mass(tab, mle, m_to, f_bin=f_bin, m_evolved=m_giant)
         mass.update(alpha=mle['alpha'], gamma=mle['gamma'], m_min=mle['m_min'], m_turnoff=m_to, fit_min_source=lim['source'])
+        return mass, ''
     except ValueError as e:
-        note = f'cluster mass not computed: {e}'
+        return None, f'cluster mass not computed: {e}'
+
+
+def _refresh_binary_mass(a_src: str):
+    """Recompute M_T of an existing binary table after the completeness limit changed (star-by-star masses do not depend on it)."""
+    b = STATE['binaries']
+    if b is None or STATE['iso0'] is None or b.get('src') != a_src:
+        return
+    lim_req = {} if STATE['fit_min_override'] is None else dict(fit_min_logM=STATE['fit_min_override'])
+    b['mass'] = _binary_mass(b['table'], STATE['analysis']['df'], b['f_bin'], lim_req, a_src)[0]
+
+
+@app.post(API_PREFIX + '/compute-binaries')
+def compute_binaries(req: BinariesReq):
+    """Monte-Carlo masses with unresolved binaries (binaries.py) + total cluster mass."""
+    p = req.model_dump(exclude_unset=True)
+    d, iso0, ext = _stage2(p['filename'])
+    a = STATE['analysis']
+    a_src = a['src'] if a is not None and a['src'] == p['filename'] else None
+    iso_ms = _iso_ms(iso0)
+    f_bin = float(p.get('f_bin', BIN.F_BIN))
+    try:
+        iso_red = LAW.redden(iso_ms, ext['A_V'], ext.get('photsys'), ext.get('law'))          # each component star is dimmed by its own k_band before fluxes are added
+        tab = BIN.assign_masses(d, iso_red, ext['DM'], 0.0, 0.0, 0.0, n_synth=int(p.get('n_synth', BIN.N_SYNTH)),
+                                f_bin=f_bin, n_mc=int(p.get('n_mc', BIN.N_MC)), seed=int(p.get('seed', BIN.BIN_SEED)))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    lim_user = p['fit_min_logM'] if p.get('fit_min_logM') is not None else (STATE['fit_min_override'] if a_src is not None else None)
+    mass, note = _binary_mass(tab, d, f_bin, {} if lim_user is None else dict(fit_min_logM=lim_user), a_src)
     out_tab = tab.copy()
     for c in ('Source', 'Gmag', 'BPmag', 'RPmag'):
         if c in d:
             out_tab.insert(0, c, d[c].to_numpy())
-    STATE['binaries'] = dict(table=out_tab, mass=mass, f_bin=f_bin)
+    STATE['binaries'] = dict(table=out_tab, mass=mass, f_bin=f_bin, src=a_src)
     if a_src is not None:                                                         # additive: makes the (unchecked) companion-mass option usable
         for c in ('MC_CompMass', 'is_binary', 'q'):
             a['df'][c] = tab[c].to_numpy()

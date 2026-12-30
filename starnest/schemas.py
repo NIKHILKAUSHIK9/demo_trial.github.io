@@ -113,6 +113,7 @@ class BinariesReq(_Req):
     n_synth: Optional[int] = Field(None, ge=100, le=1_000_000)
     n_mc: Optional[int] = Field(None, ge=1, le=2000)
     seed: Optional[int] = None
+    fit_min_logM: Optional[float] = Field(None, ge=-3, le=3)      # completeness limit for M_T; omitted = the limit last set in /compute-imf, else the measured one
 
 
 class VelocitiesReq(_Req):

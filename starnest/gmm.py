@@ -21,7 +21,9 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 from matplotlib.figure import Figure
+from sklearn.cluster import KMeans
 from sklearn.mixture import GaussianMixture
+from sklearn.neighbors import NearestNeighbors
 
 # ===================== GLOBAL CONFIGURATION =====================
 COL = dict(                                   # VizieR Gaia DR3 column names (do not rename)
@@ -51,7 +53,11 @@ HALF_WIDTH_PC = 195.5        # distance window half-width (pc)
 CUTOFF = 0.5                 # member: PMemb >= CUTOFF ; non-member: PMemb <= 1 - CUTOFF
 K_DEFAULT = None             # None -> choose K by BIC over K_RANGE (report the K-robustness table) ; 2 = Colab script (cluster + field, no BIC) ; other int -> force that K
 K_RANGE = (2, 6)
-N_INIT = 5
+N_INIT = 5                   # random EM starts per K
+N_DENSE_STARTS = 3           # extra EM starts seeded on the densest clumps of the (pmRA, pmDE, Plx) window ('converged' mode). Random k-means starts often miss a
+                             # tight cluster in a rich field: UPK 66 gave 69 or 481 members depending on the row order, although the 69-star solution is better by ~250 in ln L
+DENSE_NEIGHBOURS = 15        # stars that define a clump: local density = 1 / (distance to the 15th neighbour), standardised units
+DENSE_SEPARATION = 4.0       # the next clump must lie > this x that distance away (else the same clump would be used twice)
 OPTIMIZER = 'converged'          # 'colab' = sklearn defaults tol=1e-3, max_iter=100 (reproduces the Colab script) ; 'converged' = GMM_TOL / GMM_MAX_ITER below
 GMM_TOL = 1e-6               # 'converged' mode: EM convergence tol on mean log-lik. sklearn default 1e-3 stops EM early on overlapping components
 GMM_MAX_ITER = 1000          # sklearn default 100 often ends unconverged (ConvergenceWarning)
@@ -71,6 +77,8 @@ G_FRACTION_MODE = 'cumulative'   # 'cumulative': f(<G) = N_clean(<G)/N_raw(<G) (
 COMPLETE_NORM = 'plateau'    # 'plateau': threshold = COMPLETE_FRAC x bright-end plateau (loss that is independent of magnitude -- RUWE / binaries -- does
                              #            not move the limit; only the magnitude-dependent drop does) | 'absolute': threshold = COMPLETE_FRAC as is
 LOCAL_CHECK = True           # 'cumulative' mode: also stop at the first bin whose OWN retained fraction is below the threshold (the cumulative curve lags behind)
+COMPLETE_NSIG = 2.0          # both checks: a fraction counts as too low only when it is below the threshold by more than this many binomial (counting) errors. 7 of 10
+                             # stars kept is 0.70 +- 0.14, not a drop. Simulated clusters with a known limit: 2.0 gives the smallest scatter of Gamma (0 / 1 / 1.5 / 2.5 are worse)
 LOCAL_MIN_RAW = 10           # ... judged once at least this many raw stars are available (sparser bins are pooled with the next one)
 PLATEAU_MIN_RAW = 10         # a bin enters the plateau estimate only once this many raw stars lie brighter than it
 PLATEAU_N_BINS = 6           # plateau = median fraction over the brightest this-many eligible bins
@@ -220,6 +228,7 @@ def cluster_compatible(raw_window: pd.DataFrame, members: pd.DataFrame, chi2_pm:
 def completeness_curve(raw_window: pd.DataFrame, clean_window: pd.DataFrame, bins=G_BINS, frac: float | None = None,
                        rule: str | None = None, min_raw: int | None = None, mode: str | None = None, norm: str | None = None) -> dict:
     """Measured sample completeness vs apparent G (replaces the assumed logistic curve).
+    A fraction k/n has a counting error sqrt(f (1 - f) / n): a bin ends the walk only when f + COMPLETE_NSIG x error is still below the threshold.
     TERMINOLOGY: raw_window = window stars BEFORE the Gaia quality cuts; clean_window = the same stars AFTER; f(G) = N_clean/N_raw
     ('cumulative' mode counts everything brighter than G, 'differential' mode counts one bin); plateau = bright-end value of f;
     threshold = frac (norm 'absolute') or frac x plateau (norm 'plateau'); G_lim = faintest G before f first falls below the threshold.
@@ -252,6 +261,7 @@ def completeness_curve(raw_window: pd.DataFrame, clean_window: pd.DataFrame, bin
         plateau = float(np.nanmedian(f[elig])) if len(elig) else np.nan
     thr = frac * plateau if norm == 'plateau' and np.isfinite(plateau) else frac
     ok = np.isfinite(f) & (f >= thr)
+    low = lambda k, n: k / n + COMPLETE_NSIG * np.sqrt(max(k / n * (1 - k / n), 1e-9) / n) < thr          # significantly below the threshold
     if rule == 'faintest':
         g_lim = float(ctr[ok].max()) if ok.any() else np.nan
     else:                                                   # contiguous from the bright end, ignoring bins with too few stars
@@ -260,13 +270,12 @@ def completeness_curve(raw_window: pd.DataFrame, clean_window: pd.DataFrame, bin
         for i in range(len(ctr)):
             if not has[i] or (norm == 'plateau' and n_raw[i] < PLATEAU_MIN_RAW):     # bins too sparse to define the plateau cannot judge against it
                 continue
-            if not ok[i]:
+            if low(n_cln[i], n_raw[i]):
                 break
-            if LOCAL_CHECK and mode == 'cumulative':          # this bin alone (pooled with sparse neighbours) must be complete too, within its binomial error
+            if LOCAL_CHECK and mode == 'cumulative':          # this bin alone (pooled with sparse neighbours) must be complete too, within its counting error
                 p_raw, p_cln = p_raw + d_raw[i], p_cln + d_cln[i]
                 if p_raw >= LOCAL_MIN_RAW:
-                    fl = p_cln / p_raw
-                    if fl + np.sqrt(max(fl * (1 - fl), 1e-9) / p_raw) < thr:
+                    if low(p_cln, p_raw):
                         break
                     p_raw = p_cln = 0
             g_lim = float(ctr[i])
@@ -379,6 +388,53 @@ def hunt_reffert_prefill(name: str, catalog: str = HR_VIZIER_CATALOG, timeout_s:
     return out
 
 
+def _dense_cores(Z: np.ndarray, n_cores: int | None = None) -> list:
+    """Index arrays of the densest, mutually separated clumps of the standardised window (candidate cluster cores).
+    WORKFLOW: 1) distance of every star to its DENSE_NEIGHBOURS-th neighbour; 2) smallest distance = densest clump; 3) blank its surroundings, repeat."""
+    n_cores = N_DENSE_STARTS if n_cores is None else n_cores
+    if n_cores < 1 or len(Z) <= DENSE_NEIGHBOURS:
+        return []
+    dist, idx = NearestNeighbors(n_neighbors=DENSE_NEIGHBOURS).fit(Z).kneighbors(Z)
+    r_m, used, cores = dist[:, -1], np.zeros(len(Z), bool), []
+    for i in np.argsort(r_m, kind='stable'):
+        if used[i]:
+            continue
+        cores.append(idx[i])
+        if len(cores) == n_cores:
+            break
+        used |= np.linalg.norm(Z - Z[i], axis=1) < DENSE_SEPARATION * r_m[i]
+    return cores
+
+
+def _core_start(Z: np.ndarray, k: int, core: np.ndarray, rng) -> dict:
+    """First guess for EM: component 0 = one dense clump, the other k - 1 = k-means groups of the remaining stars. Only a start: EM and the likelihood decide."""
+    lab = np.zeros(len(Z), int)
+    rest = np.setdiff1d(np.arange(len(Z)), core)
+    lab[rest] = 1 + (KMeans(k - 1, n_init=1, random_state=rng.randint(2 ** 31 - 1)).fit_predict(Z[rest]) if k > 2 else 0)
+    dim, whole = Z.shape[1], np.cov(Z.T)
+    cov = [np.cov(Z[lab == j].T) if (lab == j).sum() > dim + 1 else whole for j in range(k)]
+    return dict(weights_init=np.array([(lab == j).mean() for j in range(k)]), means_init=np.array([Z[lab == j].mean(axis=0) for j in range(k)]),
+                precisions_init=np.array([np.linalg.inv(c + 1e-4 * np.eye(dim)) for c in cov]))
+
+
+def _fit_k(Z: pd.DataFrame, k: int, tol: float, max_iter: int, random_state: int, cores: list):
+    """Best NON-DEGENERATE fit of a k-component mixture over N_INIT random + len(cores) dense-clump starts -> (model, n_starts, n_valid).
+    Every start is judged on its own: one start that collapses onto < MIN_COMPONENT_STARS stars has a huge likelihood and used to hide the good
+    starts of the same K. model = the collapsed one only when no start is valid (the caller then skips this K)."""
+    rng = np.random.RandomState(random_state)
+    best = spike = None
+    n_valid = 0
+    for init in [None] * N_INIT + (list(cores) if k > 1 else []):
+        kw = {} if init is None else _core_start(Z.to_numpy(), k, init, rng)
+        g = GaussianMixture(n_components=k, covariance_type='full', n_init=1, tol=tol, max_iter=max_iter, random_state=rng, **kw).fit(Z)
+        if g.weights_.min() * len(Z) < MIN_COMPONENT_STARS:
+            spike = g if spike is None or g.lower_bound_ > spike.lower_bound_ else spike
+            continue
+        n_valid += 1
+        best = g if best is None or g.lower_bound_ > best.lower_bound_ else best
+    return (best if best is not None else spike), N_INIT + (len(cores) if k > 1 else 0), n_valid
+
+
 def run_gmm(df_clean: pd.DataFrame, distance_lit_pc: float = DIST_LIT_PC, half_width_pc: float = HALF_WIDTH_PC,
             cutoff: float = CUTOFF, k: int | None = K_DEFAULT, k_range=K_RANGE, features=FEATURES,
             plx_zp: float = PLX_ZP, random_state: int = RANDOM_STATE, optimizer: str = OPTIMIZER,
@@ -397,16 +453,23 @@ def run_gmm(df_clean: pd.DataFrame, distance_lit_pc: float = DIST_LIT_PC, half_w
 
     tol, max_iter = (GMM_TOL, GMM_MAX_ITER) if optimizer == 'converged' else (1e-3, 100)
     models, bic, k_table = {}, {}, []
+    robust = optimizer == 'converged'                                       # 'colab' keeps the plain scikit-learn call of the original script
+    Zs = Z.iloc[np.lexsort(Z.to_numpy().T)]                                 # fixed star order: the result cannot depend on the row order of the file
+    cores = _dense_cores(Zs.to_numpy()) if robust else []
     for kk in range(k_lo, k_hi + 1):
-        g = GaussianMixture(n_components=kk, covariance_type='full', n_init=N_INIT,
-                            tol=tol, max_iter=max_iter, random_state=random_state).fit(Z)
+        if robust:
+            g, n_starts, n_valid = _fit_k(Zs, kk, tol, max_iter, random_state, cores)
+        else:
+            g = GaussianMixture(n_components=kk, covariance_type='full', n_init=N_INIT,
+                                tol=tol, max_iter=max_iter, random_state=random_state).fit(Z)
+            n_starts, n_valid = N_INIT, None                                # scikit-learn returns the best start only
         if g.weights_.min() * len(Z) < MIN_COMPONENT_STARS:      # degenerate: skip this K
-            k_table.append(dict(k=kk, bic=None, members=None, non_members=None, min_comp_stars=int(round(g.weights_.min() * len(Z))), converged=bool(g.converged_), degenerate=True))
+            k_table.append(dict(k=kk, bic=None, members=None, non_members=None, min_comp_stars=int(round(g.weights_.min() * len(Z))), converged=bool(g.converged_), degenerate=True, n_starts=n_starts, n_valid=n_valid))
             continue
         models[kk], bic[kk] = g, float(g.bic(Z))
         pm_k = g.predict_proba(Z)[:, pick(g)]
         k_table.append(dict(k=kk, bic=bic[kk], members=int((pm_k >= cutoff).sum()), non_members=int((pm_k <= 1 - cutoff).sum()),
-                            min_comp_stars=int(round(g.weights_.min() * len(Z))), converged=bool(g.converged_), degenerate=False))
+                            min_comp_stars=int(round(g.weights_.min() * len(Z))), converged=bool(g.converged_), degenerate=False, n_starts=n_starts, n_valid=n_valid))
     if not bic:
         raise ValueError(f'Every K in {k_lo}..{k_hi} gave a component with < {MIN_COMPONENT_STARS} stars '
                          f'({len(X)} stars in window). Widen half-width or relax quality cuts.')

@@ -130,8 +130,9 @@ a truncated cone is an arbitrary subset of the sky, so re-export without a row l
 | `K_RANGE` | (2, 6) | Range searched in auto mode | - |
 | BIC | formula | Bayesian Information Criterion [14]: `-2 ln L + p ln N`, with `p = 10K - 1` free parameters for full covariances in 3-D | lower is better; penalises extra components |
 | `OPTIMIZER` (`EM optimizer`) | `converged` | EM stopping rule. `colab`: scikit-learn defaults (tol 1e-3, 100 iterations), reproduces the original Colab script. `converged`: `GMM_TOL` 1e-6, `GMM_MAX_ITER` 1000 | `converged` is recommended for papers |
-| `N_INIT`, `RANDOM_STATE` | 5, 42 | Random restarts and seed | reproducible fit |
-| `MIN_COMPONENT_STARS` | 5 | A fitted component with fewer stars is a collapsed (singular) solution | that K is excluded from the BIC choice |
+| `N_INIT`, `RANDOM_STATE` | 5, 42 | Random restarts and seed | reproducible fit; the stars are sorted first, so the row order of the file does not matter |
+| `N_DENSE_STARTS` | 3 | Extra starts placed on the densest clumps of the window (`DENSE_NEIGHBOURS` = 15 stars, `DENSE_SEPARATION` = 4), `converged` mode only. Random starts often miss a tight cluster in a rich field: UPK 66 gave 69 or 481 members for the same stars | only starting points; the likelihood still chooses. `stats.k_table` lists `n_starts` and `n_valid` for each K |
+| `MIN_COMPONENT_STARS` | 5 | A fitted component with fewer stars is a collapsed (singular) solution | that start is dropped; K is excluded only when all its starts collapse |
 | `MIN_STARS_PER_COMPONENT` | 10 | Minimum window stars per component | error if `N < 10 x K_max` |
 | MSS | output | Mean Separation Score: mean over features of `(std_nonmember - std_member) / max(std)` | 1 = compact members on a broad field, 0 = no separation |
 
@@ -142,7 +143,7 @@ Stage 1 applies **no** extinction: the member table carries only observed-plane 
 | Endpoint | Module | What it returns |
 |---|---|---|
 | `POST /api/gmm-diagnostics` | `gmm.py` | HDBSCAN cross-check (Jaccard overlap with the GMM members) and per-star PMemb scatter from `N_RESAMPLE` draws within the Gaia errors |
-| `POST /api/compute-binaries` | `binaries.py` | `MC_Mass`, `MC_CompMass`, `is_binary`, `q` per star (nearest synthetic system in G, BP, RP, `N_MC` repeats) and the cluster mass `M_T`. `is_binary` is a probability under the assumed `F_BIN`, not a detection |
+| `POST /api/compute-binaries` | `binaries.py` | `MC_Mass`, `MC_CompMass`, `is_binary`, `q` per star (nearest synthetic system in G, BP, RP, `N_MC` repeats) and the cluster mass `M_T`. `is_binary` is a probability under the assumed `F_BIN`, not a detection. `M_T` uses the completeness limit of the mass function: `fit_min_logM` in this request, else the value last set in `/api/compute-imf` (slider), else the measured limit |
 | `POST /api/compute-velocities` | `kinematics.py` | `v = 4.74 mu / plx`, perspective-corrected (Gaia RV), median `v_out` / `v_az` with bootstrap errors, ML `sigma_1D` with an outlier mixture chosen by delta-BIC, virial sigma |
 | `POST /api/compute-dynamics` | `dynamics.py` | Mass-segregation ratio sweep, tidal radius, relaxation time, optional galpy orbit and tail check |
 | `POST /api/fit-isochrone-likelihood` | `extinction_isochrone.py` | Likelihood fit of A_V, DM, equal-mass-binary fraction and outlier fraction; `dust_source` = `sfd` / `bayestar` / `free` |
@@ -294,6 +295,8 @@ Outputs: x, y, z, distance and `e_Plx/Plx` per star; the residual proper motion 
 | `method` (`METHOD`) | `mle` | `mle`: truncated power-law maximum likelihood on [m_min, m_max], Gamma = 1 - alpha, sigma from `N_BOOT` = 1000 seeded bootstrap resamples. `binned`: the old Poisson-weighted line fit | slope and error |
 | `N_BINS` (`bins`) | auto | Number of log-mass bins; auto = `min(15, max(8, ceil(log2 N + 1)))` | equal-width bins in log10 M |
 | `COMPLETE_FRAC` (`gmm.py`) | 0.9 | Retained fraction (quality-cut survivors / raw stars in the distance window) that still counts as complete. `G_lim` = faintest G reached before the cumulative fraction, or the fraction in that magnitude bin alone (`LOCAL_CHECK`), first drops below it; converted to the mass above which every star of the reddened isochrone is brighter than `G_lim - DM` | **measured** completeness limit (needs stage 1 + a fetched isochrone) |
+| `COMPLETE_NSIG` (`gmm.py`) | 2.0 | A fraction counts as below the threshold only when it is lower by more than this many counting errors, `sqrt(f (1 - f) / n)`. 7 of 10 stars kept is 0.70 +- 0.14, not a drop. In simulated clusters with a known limit, 2.0 gave the smallest scatter of Gamma | stops one sparse bright bin from ending the search |
+| `limit_warning` | output | Text shown next to the result when the limit is not measured, or lies far below the lowest fitted mass (`lower_edge_p` < 0.01) | do not quote Gamma until it is cleared |
 | `FIT_MIN_LOGM` (`fit_min_logM`) | -0.7 (about 0.2 Msun) | Fallback completeness limit, used only when no measured limit exists. Sending `fit_min_logM` in the request (or moving the slider) overrides the measured value | bins below the limit are shown (open markers) but not fitted. **Do not tune it to favour a model** (circular) |
 | `MIN_MASSES` | 20 | Minimum stars | otherwise an error |
 | `dN/dlogM` | formula | Stars per dex of mass, `count / bin_width`; error `sqrt(count) / bin_width` (Poisson) | observed points |

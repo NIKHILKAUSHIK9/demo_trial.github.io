@@ -150,7 +150,7 @@ def test_gmm_chain_does_not_run_imf_before_an_isochrone_exists():
 
 
 def test_successful_apply_reruns_the_imf():
-    body = APP_JS[APP_JS.index('async function computeCMDPlot'):]
+    body = APP_JS[APP_JS.index('async function runCMDPlot'):]
     body = body[:body.index('function initKinematicPlots')]
     assert re.search(r"if \(userClick && data\.meta && data\.meta\.workflow && data\.meta\.workflow\.parsec && data\.meta\.workflow\.parsec\.state === 'done' "
                      r"&& getTaskFilename\('imf'\)\) \{\s*computeIMFPlots\(\{ silent: true \}\);", body)

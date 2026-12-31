@@ -73,6 +73,9 @@ G_BIN_MIN_RAW = 5            # a G bin with fewer raw stars than this is too noi
 G_LIM_RULE = 'contiguous'    # 'contiguous': G_lim = faintest bin reached before the fraction first drops below COMPLETE_FRAC (robust to a noisy faint tail)
                              # 'faintest'  : G_lim = faintest bin anywhere with fraction >= COMPLETE_FRAC
 COMPLETE_PREFILTER = True    # measure completeness on raw stars that are PM/parallax-compatible with the cluster (else on every window star)
+WINDOW_LOSS_WARN = 0.10      # distance window: warn when this share of the cluster-like stars lies outside it (it was 0 for the good window of each of the 25 DR4 clusters)
+WINDOW_MIN_LIKE = 10         # ... and only if at least this many cluster-like stars were found
+WINDOW_HW_STEP = 10.0        # pc, the suggested half width is rounded up to this step
 G_FRACTION_MODE = 'cumulative'   # 'cumulative': f(<G) = N_clean(<G)/N_raw(<G) (smooth, works for ~30-star clusters) | 'differential': per-bin ratio
 COMPLETE_NORM = 'plateau'    # 'plateau': threshold = COMPLETE_FRAC x bright-end plateau (loss that is independent of magnitude -- RUWE / binaries -- does
                              #            not move the limit; only the magnitude-dependent drop does) | 'absolute': threshold = COMPLETE_FRAC as is
@@ -223,6 +226,36 @@ def cluster_compatible(raw_window: pd.DataFrame, members: pd.DataFrame, chi2_pm:
             + (raw_window[c['pmde']] - mu['pmde']) ** 2 / (sd['pmde'] ** 2 + e(c['e_pmde']) ** 2))
     dplx = (raw_window[c['plx']] - mu['plx']).abs() / np.sqrt(sd['plx'] ** 2 + e(c['e_plx']) ** 2)
     return raw_window.loc[(chi2 < chi2_pm) & (dplx < nsig_plx)].copy()
+
+
+def window_check(clean: pd.DataFrame, members: pd.DataFrame, distance_lit_pc: float, half_width_pc: float, plx_zp: float = PLX_ZP) -> dict:
+    """Did the typed distance window cut the cluster? (A wrong distance still returns a member list that looks fine.)
+    TERMINOLOGY: cluster-like stars = quality-cut stars ANYWHERE along the line of sight whose proper motion and parallax agree with the members within
+    their own errors (cluster_compatible); lost_frac = share of them outside the window. A window that holds the whole cluster gives 0; one that cuts it
+    gives about the share of members lost, because the stars just beyond the edge still match the members within their parallax errors.
+    WORKFLOW: 1) cluster-like stars over all distances; 2) lost_frac; 3) if >= WINDOW_LOSS_WARN: message + suggested window from these stars
+    (half width = the larger of 3 robust sigma of the parallaxes and 3 median parallax errors, farthest edge from the distance, rounded up)."""
+    out = dict(lost_frac=None, n_like=0, suggest_distance=None, suggest_half_width=None, message=None)
+    if len(members) < 5:
+        return out
+    like = cluster_compatible(clean, members)
+    plx = like[COL['plx']] - plx_zp
+    like, plx = like[plx > 0], plx[plx > 0]
+    if len(like) < WINDOW_MIN_LIKE:
+        return out
+    lost = float(((1000.0 / plx - distance_lit_pc).abs() >= half_width_pc).mean())
+    out.update(lost_frac=round(lost, 4), n_like=int(len(like)))
+    if lost < WINDOW_LOSS_WARN:
+        return out
+    p0 = float(plx.median())
+    s = 3 * max(1.4826 * float((plx - p0).abs().median()), float(like[COL['e_plx']].median()) if COL['e_plx'] in like else 0.0)
+    d0 = 1000.0 / p0
+    edge = max(1000.0 / (p0 - s) - d0 if p0 > s else d0, d0 - 1000.0 / (p0 + s))
+    hw = float(np.ceil(edge / WINDOW_HW_STEP) * WINDOW_HW_STEP)
+    out.update(suggest_distance=round(d0), suggest_half_width=hw,
+               message=f'About {100 * lost:.0f} % of the stars that share the motion and parallax of these members lie outside your window ({distance_lit_pc:g} \u00b1 {half_width_pc:g} pc). '
+                       f'These stars centre on {d0:.0f} pc. Check the distance of this cluster; {d0:.0f} \u00b1 {hw:g} pc would hold them.')
+    return out
 
 
 def completeness_curve(raw_window: pd.DataFrame, clean_window: pd.DataFrame, bins=G_BINS, frac: float | None = None,

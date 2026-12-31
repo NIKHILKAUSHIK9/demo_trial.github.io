@@ -61,6 +61,10 @@
       "Red Giant / Supergiant": "#FF0000"
     };
 
+    // One colour per GROUP on every membership plot. Members of the sky map and of the isochrone CMD are coloured by star type instead
+    // (STAR_TYPE_COLORS: red = red giant), so red must never mean "field star".
+    const GROUP_COLORS = { member: '#00FFFF', field: '#3b82f6' };
+
     const CLUSTER_CENTERS = {
       "melotte111": [186.64917, 26.107],
       "ngc2910": [142.625, -52.9167],
@@ -1000,6 +1004,28 @@
       return { n: d.length, median: medianOf(d), rms: Math.sqrt(d.reduce((a, v) => a + v * v, 0) / d.length), frac_near: d.filter(v => v <= near).length / d.length, near };
     }
 
+    // Same check as gmm.window_check (starnest/gmm.py): which share of the stars that match the members in motion and parallax lies outside the window?
+    function windowCheckJS(rows, members, dLit, hw, zp) {
+      const out = { distance: dLit, half_width: hw, distance_given: true, lost_frac: null, n_like: 0, suggest_distance: null, suggest_half_width: null, message: null };
+      if (members.length < 5) return out;
+      const col = (a, k) => a.map(r => Number(r[k])), med = medianOf;
+      const sd = (a) => { const m = a.reduce((x, y) => x + y, 0) / a.length; return Math.sqrt(a.reduce((x, y) => x + (y - m) ** 2, 0) / a.length); };
+      const F = { ra: col(members, 'pmRA'), de: col(members, 'pmDE'), px: col(members, 'Plx') }, m = { ra: med(F.ra), de: med(F.de), px: med(F.px) }, s = { ra: sd(F.ra), de: sd(F.de), px: sd(F.px) };
+      const like = rows.filter(r => ((r.pmRA - m.ra) ** 2 / (s.ra ** 2 + r.e_pmRA ** 2) + (r.pmDE - m.de) ** 2 / (s.de ** 2 + r.e_pmDE ** 2)) < 11.83
+        && Math.abs(r.Plx - m.px) / Math.sqrt(s.px ** 2 + r.e_Plx ** 2) < 3 && r.Plx - zp > 0);
+      out.n_like = like.length;
+      if (like.length < 10) return out;
+      const px = like.map(r => Number(r.Plx) - zp), lost = px.filter(p => Math.abs(1000 / p - dLit) >= hw).length / px.length;
+      out.lost_frac = lost;
+      if (lost < 0.10) return out;
+      const p0 = med(px), w3 = 3 * Math.max(1.4826 * med(px.map(p => Math.abs(p - p0))), med(col(like, 'e_Plx'))), d0 = 1000 / p0;
+      out.suggest_distance = Math.round(d0);
+      out.suggest_half_width = Math.ceil(Math.max(p0 > w3 ? 1000 / (p0 - w3) - d0 : d0, d0 - 1000 / (p0 + w3)) / 10) * 10;
+      out.message = `About ${Math.round(100 * lost)} % of the stars that share the motion and parallax of these members lie outside your window (${dLit} \u00B1 ${hw} pc). `
+        + `These stars centre on ${Math.round(d0)} pc. Check the distance of this cluster; ${Math.round(d0)} \u00B1 ${out.suggest_half_width} pc would hold them.`;
+      return out;
+    }
+
     async function localBackendEngine(endpoint, options = {}) {
       if (endpoint === '/run-gmm') {
         const params = JSON.parse(options.body || '{}');
@@ -1155,7 +1181,7 @@
             members: {
               ra: members.map(r => getVal(r, ['RA_ICRS', 'RAJ2000', '_RAJ2000', 'ra', 'RA'])),
               dec: members.map(r => getVal(r, ['DE_ICRS', 'DEJ2000', '_DEJ2000', 'dec', 'DEC'])),
-              color: members.map(r => STAR_TYPE_COLORS[r.Star_Type] || '#ef4444'),
+              color: members.map(r => STAR_TYPE_COLORS[r.Star_Type] || GROUP_COLORS.member),
               star_type: members.map(r => r.Star_Type),
               pmemb: members.map(r => Number(r.PMemb.toFixed(6)))
             },
@@ -1168,7 +1194,7 @@
             members: {
               pmra: members.map(r => Number(r.pmRA)),
               pmdec: members.map(r => Number(r.pmDE)),
-              color: members.map(r => STAR_TYPE_COLORS[r.Star_Type] || '#ef4444')
+              color: members.map(r => STAR_TYPE_COLORS[r.Star_Type] || GROUP_COLORS.member)
             },
             field: {
               pmra: nonMembers.map(r => Number(r.pmRA)),
@@ -1189,7 +1215,7 @@
             n_fit: validFeatRows.length,
             k: bestModel.K,
             bic: bicMap,
-            cluster_component: bestModel.cIdx,
+            cluster_component: bestModel.cIdx, cluster_rule: 'smallest_det',      // the in-browser engine knows only this rule
             converged: bestModel.converged,
             k_table: kTable,
             methods: { engine: 'in-browser JS EM (approximate sklearn equivalent)', optimizer: useConverged ? 'fully converged' : 'colab-compatible', tol: optTol, max_iter: optIter, n_init: GMM_N_INIT, reg_covar: GMM_REG, k_mode: kParam ? 'fixed' : 'BIC over 2..6', cutoff, distance_lit: distanceLit, half_width: halfWidth, plx_zp: plxZp },
@@ -1205,7 +1231,8 @@
             threshold: cutoff,
             mss_metric: Number(mssMetric.toFixed(4)),
             median_plx: Number.isFinite(medMemPlx) ? Number(medMemPlx.toFixed(4)) : 0,
-            distance_from_members_pc: Number(distFromMemPc.toFixed(1))
+            distance_from_members_pc: Number(distFromMemPc.toFixed(1)),
+            window: windowCheckJS(plxPositive, members, distanceLit, halfWidth, plxZp)
           },
           classification_counts: counts
         };
@@ -1894,7 +1921,7 @@
       if (fileNameEl) {
         const sizeKB = (file.size / 1024).toFixed(1);
         fileNameEl.innerHTML = `<i class="fas fa-file-alt text-accent-cyan/60"></i> ${escapeHTML(file.name)} <span class="text-gray-500">(${sizeKB} KB)</span>`;
-        fileNameEl.classList.remove('hidden');
+        fileNameEl.classList.remove('hidden', 'text-amber-300'); fileNameEl.classList.add('text-accent-cyan'); fileNameEl.title = '';
         gsap.fromTo(fileNameEl, { y: -4, opacity: 0 }, { y: 0, opacity: 1, duration: 0.3, ease: 'power2.out' });
       }
     }
@@ -1947,11 +1974,12 @@
       const containerRect = container.getBoundingClientRect();
       const btnRect = targetBtn.getBoundingClientRect();
       gsap.to(pill, {
-        left: btnRect.left - containerRect.left,
+        left: btnRect.left - containerRect.left + container.scrollLeft,
         width: btnRect.width,
         duration: 0.5,
         ease: 'power3.out'
       });
+      if (container.scrollWidth > container.clientWidth) container.scrollTo({ left: targetBtn.offsetLeft - (container.clientWidth - targetBtn.offsetWidth) / 2, behavior: 'smooth' });
       container.querySelectorAll('.nav-btn').forEach(btn => {
         gsap.to(btn, { color: btn === targetBtn ? '#ffffff' : '#9ca3af', duration: 0.3 });
       });
@@ -1981,6 +2009,7 @@
           targetEl.classList.add('is-active');      // the visible page now defines the document height
           currentPage = targetPageName;
           isTransitioning = false;
+          savePageState();
           window.dispatchEvent(new Event('resize'));
         }
       });
@@ -2065,12 +2094,57 @@
       }), PLOTLY_CONFIG);
     }
 
+    // The distance has no default: another cluster's value gives a wrong member list that looks fine. Returns null (and says why) when it is missing.
+    function readDistanceWindow() {
+      const need = [['input-distance', 'Type the distance of this cluster in pc (box "Dist Lit"): StarNest only searches the stars inside distance \u00B1 half width.'],
+                    ['input-half-width', 'Type a half width in pc (larger than 0).']];
+      const out = [];
+      for (const [id, msg] of need) {
+        const el = document.getElementById(id), v = parseFloat(el.value), ok = Number.isFinite(v) && v > 0;
+        el.classList.toggle('input-missing', !ok); el.setAttribute('aria-invalid', String(!ok));
+        if (!ok) {
+          showModuleError('gmm-error-box', 'gmm-error-text', msg); showToast(msg, 'warning'); el.focus();
+          return null;
+        }
+        out.push(v);
+      }
+      return { distance_lit: out[0], half_width: out[1] };
+    }
+
+    // Everything on the Membership page that shows a finished run (used after Run GMM and after a page refresh)
+    function showGMMResult(data) {
+      updateGMMPlots(data);
+      updateGMMStats(data.stats);
+      updateGMMClassificationCounts(data.classification_counts);
+
+      const dlSection = document.getElementById('gmm-download-section');
+      if (dlSection) {
+        dlSection.classList.remove('border-white/[0.08]', 'bg-white/[0.02]');
+        dlSection.classList.add('border-green-500/30', 'bg-green-500/[0.05]');
+        const cut = !!(data.stats.window && data.stats.window.message);      // the window cuts the cluster: no green tick for an incomplete list
+        document.getElementById('gmm-download-icon').className = cut ? 'fas fa-triangle-exclamation text-amber-400' : 'fas fa-check-circle text-green-400';
+        document.getElementById('gmm-download-title').textContent = cut ? `Incomplete member list (${data.stats.members} stars): check the distance` : `Filtered & Classified File Ready (${data.stats.members} stars)`;
+        const dlBadge = document.getElementById('gmm-download-badge');
+        dlBadge.className = 'text-[10px] bg-green-500/20 text-green-300 px-2 py-0.5 rounded-full border border-green-500/30';
+        dlBadge.textContent = `${data.stats.members} Members`;
+        const kHow = data.stats.methods && /^fixed/i.test(data.stats.methods.k_mode || '') ? 'set by you' : 'via BIC';
+        document.getElementById('gmm-download-desc').textContent = `Contains ${data.stats.members} filtered cluster members (K=${data.stats.k} ${kHow}). Ready for download and active across Isochrone, Kinematics, and IMF!`;
+        const dlBtn = document.getElementById('btn-download-members');
+        dlBtn.disabled = false;
+        dlBtn.className = 'w-full py-2.5 bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-500 hover:to-emerald-500 border border-green-500/30 rounded-xl text-sm font-semibold transition-all duration-300 flex items-center justify-center gap-2 text-white shadow-[0_0_15px_rgba(34,197,94,0.2)] cursor-pointer';
+      }
+      window.gmmFilteredFileName = 'members_latest.csv';   // raw upload name (rawFileName) is left untouched
+      window._gmmRunId = data.run_id || null;
+    }
+
     async function runGMMAnalysis() {
       if (!window.rawFileName) {
         showToast('Please upload a cluster CSV file first', 'warning');
         return;
       }
       showModuleError('gmm-error-box', 'gmm-error-text', null);
+      const win = readDistanceWindow(); if (!win) return;
+      window._windowFile = window.rawFileName;             // this distance belongs to this file (a new file must not inherit it)
       setButtonLoading('btn-run-gmm', true);
 
       const kVal = document.getElementById('input-gmm-k').value;
@@ -2082,8 +2156,7 @@
         epmde_max: parseFloat(document.getElementById('input-epmde').value),
         plx_err_min: parseFloat(document.getElementById('input-plx-err').value),
         nper_min: parseFloat(document.getElementById('input-nper').value),
-        distance_lit: parseFloat(document.getElementById('input-distance').value),
-        half_width: parseFloat(document.getElementById('input-half-width').value),
+        ...win,
         cutoff: parseFloat(document.getElementById('input-cutoff').value),
         k: kVal === 'auto' ? null : parseInt(kVal, 10),
         gmm_opt: document.getElementById('input-gmm-opt').value,
@@ -2099,27 +2172,10 @@
           body: JSON.stringify(params)
         });
 
-        updateGMMPlots(data);
-        updateGMMStats(data.stats);
-        updateGMMClassificationCounts(data.classification_counts);
-
-        const dlSection = document.getElementById('gmm-download-section');
-        if (dlSection) {
-          dlSection.classList.remove('border-white/[0.08]', 'bg-white/[0.02]');
-          dlSection.classList.add('border-green-500/30', 'bg-green-500/[0.05]');
-          document.getElementById('gmm-download-icon').className = 'fas fa-check-circle text-green-400';
-          document.getElementById('gmm-download-title').textContent = `Filtered & Classified File Ready (${data.stats.members} stars)`;
-          const dlBadge = document.getElementById('gmm-download-badge');
-          dlBadge.className = 'text-[10px] bg-green-500/20 text-green-300 px-2 py-0.5 rounded-full border border-green-500/30';
-          dlBadge.textContent = `${data.stats.members} Members`;
-          document.getElementById('gmm-download-desc').textContent = `Contains ${data.stats.members} filtered cluster members (K=${data.stats.k} via BIC). Ready for download and active across Isochrone, Kinematics, and IMF!`;
-          const dlBtn = document.getElementById('btn-download-members');
-          dlBtn.disabled = false;
-          dlBtn.className = 'w-full py-2.5 bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-500 hover:to-emerald-500 border border-green-500/30 rounded-xl text-sm font-semibold transition-all duration-300 flex items-center justify-center gap-2 text-white shadow-[0_0_15px_rgba(34,197,94,0.2)] cursor-pointer';
-        }
-
-        window.gmmFilteredFileName = 'members_latest.csv';   // raw upload name (rawFileName) is left untouched
-        showToast(`StarNest GMM complete (K=${data.stats.k})! Extracted ${data.stats.members} cluster members.`, 'success');
+        showGMMResult(data);
+        const winMsg = data.stats.window && data.stats.window.message;
+        if (winMsg) showToast(`GMM finished with ${data.stats.members} stars, but the distance window seems to cut the cluster. ${winMsg}`, 'warning');
+        else showToast(`StarNest GMM complete (K=${data.stats.k})! Extracted ${data.stats.members} cluster members.`, 'success');
 
         ebvReset();
         window._lastCmdMeta = null;            // so a previous cluster's "isochrone done" cannot decide for this one
@@ -2138,6 +2194,7 @@
         showToast(err.message || 'GMM error', 'error');
       } finally {
         setButtonLoading('btn-run-gmm', false);
+        savePageState();
       }
     }
 
@@ -2149,8 +2206,8 @@
           y: data.ra_dec.field.dec,
           mode: 'markers',
           type: data.ra_dec.field.ra.length > 4000 ? 'scattergl' : 'scatter',
-          name: `Field Stars (${data.ra_dec.field.ra.length})`,
-          marker: { color: '#ef4444', size: 3.5, opacity: 0.35 }
+          name: `Non-member (${data.ra_dec.field.ra.length})`,
+          marker: { color: GROUP_COLORS.field, size: 3.5, opacity: 0.45 }
         });
       }
 
@@ -2181,7 +2238,7 @@
           mode: 'markers',
           type: 'scatter',
           name: 'Members',
-          marker: { color: '#00FFFF', size: 5 }
+          marker: { color: GROUP_COLORS.member, size: 5 }
         });
       }
 
@@ -2221,7 +2278,7 @@
           mode: 'markers',
           type: data.vpd.field.pmra.length > 4000 ? 'scattergl' : 'scatter',
           name: `Non-member (${data.vpd.field.pmra.length})`,
-          marker: { color: '#3b82f6', size: 4.5, opacity: 0.45 }
+          marker: { color: GROUP_COLORS.field, size: 4.5, opacity: 0.45 }
         },
         {
           x: data.vpd.members.pmra,
@@ -2230,7 +2287,7 @@
           type: 'scatter',
           name: `Member (${data.vpd.members.pmra.length})`,
           marker: {
-            color: '#ef4444',
+            color: GROUP_COLORS.member,
             size: 6,
             opacity: 0.9,
             line: { color: '#ffffff', width: 0.4 }
@@ -2257,7 +2314,7 @@
             autobinx: false, xbins: sharedBins,
             name: 'Non-member',
             opacity: 0.55,
-            marker: { color: '#3b82f6' }
+            marker: { color: GROUP_COLORS.field }
           },
           {
             x: data.plx_Cmd.members_plx,
@@ -2266,7 +2323,7 @@
             autobinx: false, xbins: sharedBins,
             name: 'Member',
             opacity: 0.65,
-            marker: { color: '#ef4444' }
+            marker: { color: GROUP_COLORS.member }
           }
         ], getPlotlyLayout({
           barmode: 'overlay',
@@ -2282,7 +2339,7 @@
           mode: 'markers',
           type: 'scatter',
           name: 'Member',
-          marker: { color: '#ef4444', size: 4.5, opacity: 0.85 }
+          marker: { color: GROUP_COLORS.member, size: 4.5, opacity: 0.85 }
         }], getPlotlyLayout({
           title: { text: 'Member CMD', font: { size: 12, color: '#e5e7eb' } },
           xaxis: { ...getPlotlyLayout().xaxis, title: 'BP - RP (mag)' },
@@ -2295,7 +2352,7 @@
           mode: 'markers',
           type: data.plx_Cmd.field_color.length > 4000 ? 'scattergl' : 'scatter',
           name: 'Non-member',
-          marker: { color: '#3b82f6', size: 4, opacity: 0.65 }
+          marker: { color: GROUP_COLORS.field, size: 4, opacity: 0.65 }
         }], getPlotlyLayout({
           title: { text: 'Non-member CMD', font: { size: 12, color: '#e5e7eb' } },
           xaxis: { ...getPlotlyLayout().xaxis, title: 'BP - RP (mag)' },
@@ -2304,7 +2361,33 @@
       }
     }
 
+    // Wording follows the rule the run REALLY used (stats.cluster_rule), not the default one.
+    function renderGMMRule(stats) {
+      const lit = stats.cluster_rule === 'closest_to_literature', fx = (v) => Number.isFinite(v) ? Number(v).toFixed(3) : '-';
+      const p = stats.lit_pm || [], fixedK = stats.methods && /^fixed/i.test(stats.methods.k_mode || '');
+      const badge = document.getElementById('gmm-rule-badge'), bt = document.getElementById('gmm-rule-badge-text'), rt = document.getElementById('gmm-rule-text');
+      if (rt) rt.textContent = lit ? `the component closest to your literature values (pmRA ${fx(p[0])}, pmDE ${fx(p[1])} mas/yr, parallax ${fx(stats.lit_plx)} mas)`
+        : 'the component with the smallest det(\u03A3) (tightest blob)';
+      if (bt) bt.textContent = `K=${stats.k} ${fixedK ? '(set by you)' : 'by BIC'} \u00B7 cluster = ${lit ? 'closest to literature' : 'smallest det(\u03A3)'}`;
+      if (badge) badge.classList.remove('hidden');
+    }
+
+    function renderWindowWarning(stats) {
+      const box = document.getElementById('gmm-window-warning'), msg = stats && stats.window && stats.window.message;
+      if (!box) return;
+      document.getElementById('gmm-window-warning-text').textContent = msg || '';
+      const w = (stats && stats.window) || {}, btn = document.getElementById('btn-use-window');
+      btn.textContent = `Fill in ${w.suggest_distance} \u00B1 ${w.suggest_half_width} pc`;
+      btn.classList.toggle('hidden', !w.suggest_distance);
+      btn.onclick = () => {
+        document.getElementById('input-distance').value = w.suggest_distance; document.getElementById('input-half-width').value = w.suggest_half_width;
+        savePageState(); showToast('Values filled in. Compare them with the literature, then press "Run GMM Analysis" again.', 'info');
+      };
+      box.classList.toggle('hidden', !msg);
+    }
+
     function renderGMMComponents(stats) {
+      renderGMMRule(stats);
       const box = document.getElementById('gmm-components-box'), body = document.getElementById('gmm-components-body');
       if (!box || !body) return;
       const comps = stats.components || [];
@@ -2333,6 +2416,7 @@
         mssEl.textContent = stats.mss_metric !== undefined ? stats.mss_metric.toFixed(3) : '-';
       }
       renderGMMComponents(stats);
+      renderWindowWarning(stats);
       const distEl = document.getElementById('stat-mem-dist');
       if (distEl) {
         distEl.textContent = stats.distance_from_members_pc ? `${stats.distance_from_members_pc.toFixed(1)} pc` : '-';
@@ -2504,7 +2588,7 @@
           mode: 'markers',
           type: 'scatter',
           name: 'members',
-          marker: { color: '#ef4444', size: 6, opacity: 0.85 }
+          marker: { color: GROUP_COLORS.member, size: 6, opacity: 0.85 }
         });
       }
 
@@ -2554,7 +2638,88 @@
       ebvShow(v); await computeCMDPlot();
     };
 
-    async function computeCMDPlot(opts = {}) {
+    // ===== Come back after a browser refresh =====
+    // TERMINOLOGY: page state = every typed value + the open page, kept in sessionStorage (this tab only, gone when the tab is closed);
+    //              run = the member list and its plots, still held by the Python back end for this visitor (GET /session).
+    // WORKFLOW: 1) inputs change / a run ends / the page is left -> savePageState; 2) on load restorePage: put the values back, ask the back end
+    //           for the run of the same file and the same run_id, draw it; 3) nothing held any more -> say which file has to be uploaded again.
+    const PAGE_STATE_KEY = 'sn_page_state_1';
+    const PAGE_INPUTS = '.page-section input[id]:not([type=file]), .page-section select[id]';
+    let _restoring = false;
+    function savePageState() {
+      if (_restoring) return;
+      const inputs = {};
+      document.querySelectorAll(PAGE_INPUTS).forEach(el => { inputs[el.id] = [el.type === 'checkbox' ? el.checked : el.value, el.dataset.touched || '']; });
+      const s = { inputs, page: currentPage, file: window.rawFileName, runId: window.gmmFilteredFileName ? window._gmmRunId || null : null, windowFile: window._windowFile || null,
+        ebv: { average: EBV_UI.average, edited: EBV_UI.edited }, fitMinOverride: !!window._fitMinOverride };
+      try { sessionStorage.setItem(PAGE_STATE_KEY, JSON.stringify(s)); } catch (e) { /* storage blocked or full: a refresh then starts empty, as before */ }
+    }
+    function applyPageInputs(s) {
+      Object.entries(s.inputs || {}).forEach(([id, [v, touched]]) => {
+        const el = document.getElementById(id); if (!el) return;
+        if (el.type === 'checkbox') el.checked = !!v; else el.value = v;
+        if (touched) el.dataset.touched = touched;
+      });
+      const val = id => document.getElementById(id).value, text = (id, t) => { document.getElementById(id).textContent = t; };
+      const rule = document.getElementById('rule-sel'); if (rule) rule.dispatchEvent(new Event('change'));        // enables the literature boxes
+      const auto = document.getElementById('check-auto-bins').checked;
+      document.getElementById('slider-bins').classList.toggle('opacity-50', auto); text('bins-value', auto ? 'Auto' : val('slider-bins'));
+      text('mass-min-value', parseFloat(val('slider-mass-min')).toFixed(2)); text('mass-max-value', parseFloat(val('slider-mass-max')).toFixed(1));
+      window._fitMinOverride = !!s.fitMinOverride;
+      if (s.fitMinOverride) text('fit-logm-value', parseFloat(val('slider-fit-logm')).toFixed(2) + ' (override)');
+      window._windowFile = s.windowFile || null;
+      EBV_UI.average = s.ebv ? s.ebv.average : null; EBV_UI.edited = !!(s.ebv && s.ebv.edited);
+      ebvShow(parseFloat(val('input-ebv'))); ebvNote(null);
+    }
+    async function restorePage() {
+      let s = null; try { s = JSON.parse(sessionStorage.getItem(PAGE_STATE_KEY) || 'null'); } catch (e) { /* unreadable: start empty */ }
+      if (!s) return;
+      _restoring = true;
+      try {
+        const alive = await probeBackend();
+        let held = null;
+        if (s.file && alive) held = await fetch(API_BASE + '/session?filename=' + encodeURIComponent(s.file)).then(r => r.ok ? r.json() : null).catch(() => null);
+        if (window.rawFileName) return;                               // the user was faster and already chose a file
+        const up = held && held.upload;
+        if (up && window.StarnestRelease) window.StarnestRelease.show(null, up);   // badge + release cuts first, then the user's own values
+        applyPageInputs(s);
+        const go = () => { if (s.page && s.page !== currentPage) navigateToPage(s.page); };
+        if (!s.file) { go(); return; }
+        const nm = document.getElementById('raw-file-name');           // stays readable after the pop-up has gone
+        const label = (t, bad) => { if (nm) { nm.textContent = t; nm.title = t; nm.classList.remove('hidden'); nm.classList.toggle('text-amber-300', bad); nm.classList.toggle('text-accent-cyan', !bad); } };
+        if (!up) {
+          go(); label(`Upload again: ${s.file}`, true);
+          showToast(`Your settings are back, but ${s.file} is not: ${alive ? 'the server restarted or cleared the idle session' : 'the in-browser engine keeps files only until a refresh'}. Upload it again.`, 'warning');
+          return;
+        }
+        window.rawFileName = up.filename; window.globalFileName = up.filename; localStore.activeClusterName = up.filename;
+        label(`${up.filename} (still loaded)`, false);
+        go();
+        const run = held.run && s.runId && held.run.run_id === s.runId ? held.run : null;
+        if (!run) {
+          showToast(s.runId ? `${up.filename} is still loaded, but its result was replaced by a run in another tab. Press "Run GMM Analysis".` : `${up.filename} is still loaded. Press "Run GMM Analysis".`, 'info');
+          return;
+        }
+        showGMMResult(run);
+        window._lastCmdMeta = null;
+        await computeCMDPlot();                                        // cached IRSA / PARSEC values only: nothing is requested from the shared servers
+        await computeKinematicsPlots();
+        const m = window._lastCmdMeta, w = m && m.workflow && m.workflow.parsec;
+        if (w && w.state === 'done') await computeIMFPlots();
+        showToast(`Restored after the refresh: ${up.filename}, ${run.stats.members} members. Extra panels (reliability, likelihood fit, binaries, velocities, dynamics) need their button again.`, 'success');
+      } finally { _restoring = false; savePageState(); }
+    }
+
+    // One isochrone job at a time, in the order they were asked for. An automatic refresh must not touch the Apply button: leaving a box by clicking
+    // Apply starts such a refresh first, and a button that is disabled between press and release loses the click.
+    let _cmdQueue = Promise.resolve();
+    function computeCMDPlot(opts = {}) {
+      const job = _cmdQueue.then(() => runCMDPlot(opts));
+      _cmdQueue = job.catch(() => {});
+      return job;
+    }
+
+    async function runCMDPlot(opts = {}) {
       const userClick = !!(opts && opts.user === true);   // only the Apply button may query IRSA / PARSEC; every other trigger is cache-only
       const targetFile = getTaskFilename('isochrone');
       if (!targetFile) {
@@ -2562,7 +2727,7 @@
         return;
       }
       showModuleError('iso-error-box', 'iso-error-text', null);
-      setButtonLoading('btn-apply-extinction', true);
+      if (userClick) setButtonLoading('btn-apply-extinction', true);
 
       const ebvMode = document.getElementById('input-ebv-mode').value;
       const ebvInput = parseFloat(document.getElementById('input-ebv').value);
@@ -2672,7 +2837,7 @@
         showModuleError('iso-error-box', 'iso-error-text', err.message || String(err));
         showToast(err.message || 'Extinction / Isochrone error', 'error');
       } finally {
-        setButtonLoading('btn-apply-extinction', false);
+        if (userClick) setButtonLoading('btn-apply-extinction', false);
       }
     }
 
@@ -3188,6 +3353,17 @@
       initIMFPlots();
       updateEngineBadge();
       probeBackend();
+      let saveTimer = null;
+      ['input', 'change'].forEach(ev => document.addEventListener(ev, () => { clearTimeout(saveTimer); saveTimer = setTimeout(savePageState, 250); }));
+      window.addEventListener('pagehide', savePageState);
+      document.getElementById('btn-start-over').addEventListener('click', () => {
+        _restoring = true;                            // no saving while leaving
+        try { sessionStorage.removeItem(PAGE_STATE_KEY); } catch (e) { /* nothing stored */ }
+        location.reload();
+      });
+      setTimeout(restorePage, 0);                    // after panels.js and release.js have built their boxes
+      const waitBox = document.getElementById('input-distance');
+      waitBox.addEventListener('input', () => { waitBox.classList.remove('input-missing'); waitBox.setAttribute('aria-invalid', 'false'); });
 
       // Setup Raw CSV Dropzone
       const rawDz = setupDropzone('dropzone-raw', 'file-raw-data', 'raw-file-name');
@@ -3221,6 +3397,11 @@
           window.rawFileName = file.name;
           window.gmmFilteredFileName = null;                         // members of the previous file are stale now
           localStore.latestMembers = []; localStore.analysis = null;
+          if (window._windowFile && window._windowFile !== file.name) {   // the typed distance belongs to the cluster before: ask for the new one
+            ['input-distance', 'rule-pmra', 'rule-pmde', 'rule-plx'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+            window._windowFile = null;
+            showToast('New file: type the distance of this cluster (the previous one was cleared).', 'info');
+          }
 
           // Also attempt upload to FastAPI backend if running locally
           const formData = new FormData();
@@ -3246,7 +3427,8 @@
             }
           } catch (_) { /* Local in-browser store handles it */ }
 
-          showToast(`Validated ${file.name} (${rows.length} stars). Click "Run GMM Analysis"!`, 'success');
+          savePageState();
+          showToast(`Validated ${file.name} (${rows.length} stars). ${document.getElementById('input-distance').value ? 'Click "Run GMM Analysis"!' : 'Now type the distance of the cluster, then click "Run GMM Analysis".'}`, 'success');
         });
       }
 

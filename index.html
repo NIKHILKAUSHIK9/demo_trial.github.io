@@ -108,7 +108,7 @@
               <div class="wf-swap">
                 <p class="wf-tease">Who belongs to the cluster?</p>
                 <div class="wf-detail">
-                  <p>A Gaussian Mixture Model in (&mu;<sub>&alpha;</sub>, &mu;<sub>&delta;</sub>, &varpi;) space, with a distance pre-selection window. The number of components <i>K</i> is chosen by BIC over 2&ndash;6 (or fixed by you); the cluster is the tightest component, and stars with membership probability <i>P</i> &ge; 0.5 are members.</p>
+                  <p>A Gaussian Mixture Model in (&mu;<sub>&alpha;</sub>, &mu;<sub>&delta;</sub>, &varpi;) space, with a distance pre-selection window. The number of components <i>K</i> is chosen by BIC over 2&ndash;6 (or fixed by you); the cluster is the tightest component (or the one closest to the literature values you type), and stars with membership probability <i>P</i> &ge; 0.5 are members.</p>
                   <a href="#" data-navigate="membership" class="wf-open">Open <i class="fas fa-arrow-right"></i></a>
                 </div>
               </div>
@@ -316,7 +316,8 @@
     <section id="page-membership" class="page-section p-6" style="opacity:0; visibility:hidden">
       <div class="gmm-split max-w-7xl mx-auto flex flex-col lg:flex-row gap-6">
         <div id="panel-membership" class="side-sticky side-scroll w-full lg:w-80 flex-shrink-0 rounded-2xl p-6 border border-white/[0.06] bg-white/[0.03] backdrop-blur-xl space-y-4">
-          <h3 class="text-lg font-semibold flex items-center gap-2"><i class="fas fa-sliders text-accent-cyan"></i> GMM Parameters</h3>
+          <h3 class="text-lg font-semibold flex items-center gap-2"><i class="fas fa-sliders text-accent-cyan"></i> GMM Parameters
+            <button id="btn-start-over" type="button" title="Forget the file, the result and every typed value of this tab" class="ml-auto text-[11px] font-medium text-gray-400 hover:text-white border border-white/[0.12] rounded-lg px-2 py-1">Start over</button></h3>
 
           <div id="dropzone-raw" class="border-2 border-dashed border-white/[0.08] hover:border-accent-cyan/40 rounded-xl p-5 text-center cursor-pointer transition-all duration-300 bg-white/[0.02] hover:bg-accent-cyan/[0.03]">
             <i class="fas fa-cloud-upload-alt text-3xl text-gray-500 mb-2"></i>
@@ -363,22 +364,23 @@
 
             <div class="grid grid-cols-3 gap-2">
               <div class="relative">
-                <label class="text-xs text-gray-400">Dist Lit (pc)</label>
-                <input id="input-distance" type="number" step="1" value="341" class="w-full bg-white/[0.04] border border-white/[0.08] rounded-lg px-3 py-2 text-sm text-white focus:border-accent-cyan/50 focus:outline-none">
+                <label for="input-distance" class="text-xs text-gray-400">Dist Lit (pc) <span class="text-amber-300" title="required">*</span></label>
+                <input id="input-distance" type="number" step="1" min="1" value="" placeholder="required" required aria-describedby="distance-hint" class="w-full bg-white/[0.04] border border-white/[0.08] rounded-lg px-3 py-2 text-sm text-white focus:border-accent-cyan/50 focus:outline-none">
               </div>
               <div class="relative">
-                <label class="text-xs text-gray-400">Half Width</label>
+                <label for="input-half-width" class="text-xs text-gray-400">Half Width</label>
                 <input id="input-half-width" type="number" step="0.1" value="195.5" class="w-full bg-white/[0.04] border border-white/[0.08] rounded-lg px-3 py-2 text-sm text-white focus:border-accent-cyan/50 focus:outline-none">
               </div>
               <div class="relative">
-                <label class="text-xs text-gray-400">PMemb Cutoff</label>
+                <label for="input-cutoff" class="text-xs text-gray-400">PMemb Cutoff</label>
                 <input id="input-cutoff" type="number" step="0.05" min="0.1" max="0.95" value="0.5" class="w-full bg-white/[0.04] border border-white/[0.08] rounded-lg px-3 py-2 text-sm text-white focus:border-accent-cyan/50 focus:outline-none">
               </div>
             </div>
+            <p id="distance-hint" class="text-[11px] text-gray-400 leading-relaxed -mt-1">Type the distance of <b>this</b> cluster (literature value). The window is distance &plusmn; half width.</p>
 
             <div class="grid grid-cols-2 gap-2">
               <div class="relative">
-                <label class="text-xs text-gray-400 flex items-center gap-1">GMM Components (K) <span class="tooltip-trigger" data-tooltip="Auto picks K in 2..6 by minimum BIC (check the K-robustness table below: members should be stable across K). K = 2 reproduces the Colab script (cluster + one field blob, no BIC). Cluster = Gaussian with smallest det(covariance)."><i class="fas fa-circle-question text-gray-500 text-[10px]"></i></span></label>
+                <label class="text-xs text-gray-400 flex items-center gap-1">GMM Components (K) <span class="tooltip-trigger" data-tooltip="Auto picks K in 2..6 by minimum BIC (check the K-robustness table below: members should be stable across K). K = 2 reproduces the Colab script (cluster + one field blob, no BIC). Which Gaussian is the cluster is decided by the cluster-component rule."><i class="fas fa-circle-question text-gray-500 text-[10px]"></i></span></label>
                 <select id="input-gmm-k" class="w-full bg-space-800 border border-white/[0.08] rounded-lg px-3 py-2 text-sm text-white focus:border-accent-cyan/50 focus:outline-none">
                   <option value="auto" selected>Auto (BIC K=2..6)</option>
                   <option value="2">K = 2 (matches Colab)</option>
@@ -430,8 +432,8 @@
           <div id="panel-cluster-rule"></div>
           <div class="flex flex-col md:flex-row md:items-center justify-between gap-2">
             <h2 class="text-2xl font-bold">Membership Probability <span class="text-accent-cyan">(GMM)</span></h2>
-            <div class="text-xs text-accent-cyan/90 bg-accent-cyan/10 px-3 py-1 rounded-full border border-accent-cyan/20 flex items-center gap-1.5 self-start md:self-auto">
-              <i class="fas fa-filter text-[10px]"></i> <span>BIC K-Selection &amp; Smallest det(&Sigma;) Cluster Component</span>
+            <div id="gmm-rule-badge" class="hidden text-xs text-accent-cyan/90 bg-accent-cyan/10 px-3 py-1 rounded-full border border-accent-cyan/20 flex items-center gap-1.5 self-start md:self-auto">
+              <i class="fas fa-filter text-[10px]"></i> <span id="gmm-rule-badge-text"></span>
             </div>
           </div>
 
@@ -444,13 +446,19 @@
             </div>
           </div>
 
+          <!-- shown when the member list looks cut by the distance window (gmm.window_check) -->
+          <div id="gmm-window-warning" role="alert" class="hidden rounded-xl p-4 border border-amber-500/40 bg-amber-500/10 text-amber-200 text-xs leading-relaxed flex items-start gap-3">
+            <i class="fas fa-triangle-exclamation text-amber-400 mt-0.5"></i>
+            <div class="flex-1"><p class="font-semibold uppercase tracking-wider">Check the distance window</p><p id="gmm-window-warning-text" class="mt-1"></p><button id="btn-use-window" type="button" class="mt-2 px-3 py-1.5 rounded-lg border border-amber-400/50 text-amber-100 hover:bg-amber-500/20 font-semibold"></button></div>
+          </div>
+
           <div id="gmm-stats" class="rounded-xl p-4 border border-white/[0.06] bg-white/[0.03] backdrop-blur-sm hidden">
             <div class="flex flex-wrap items-center gap-5 text-xs sm:text-sm">
               <div>Cleaned: <span id="stat-input" class="text-gray-200 font-semibold">-</span></div>
               <div>In Window: <span id="stat-total" class="text-accent-cyan font-semibold">-</span></div>
               <div>Best K (BIC): <span id="stat-k" class="text-accent-purple font-mono font-semibold">-</span></div>
-              <div>Members (PMemb &ge; Cutoff): <span id="stat-members" class="text-green-400 font-semibold">-</span></div>
-              <div>Non-Members: <span id="stat-field" class="text-red-400 font-semibold">-</span></div>
+              <div>Members (PMemb &ge; Cutoff): <span id="stat-members" class="text-cyan-300 font-semibold">-</span></div>
+              <div>Non-Members: <span id="stat-field" class="text-blue-400 font-semibold">-</span></div>
               <div>Cutoff: <span id="stat-threshold" class="text-accent-violet font-semibold">-</span></div>
               <div>MSS: <span id="stat-mss" class="text-yellow-400 font-mono font-semibold">-</span></div>
               <div>Member Dist: <span id="stat-mem-dist" class="text-accent-cyan font-mono font-semibold">-</span></div>
@@ -458,8 +466,8 @@
           </div>
 
           <div id="gmm-components-box" class="rounded-xl p-4 border border-white/[0.06] bg-white/[0.03] backdrop-blur-sm hidden overflow-x-auto">
-            <div class="text-xs text-gray-400 mb-2">GMM components in (pmRA, pmDE, Plx) space. The <span class="text-green-400 font-semibold">cluster</span> is the component with the smallest det(&Sigma;) (tightest blob); PMemb = P(star &isin; that component). <span id="gmm-bic-line" class="font-mono text-gray-500"></span></div>
-            <div class="text-xs text-gray-400 mt-3 mb-1">K-robustness: member count each K would give (cluster = tightest blob). Stable counts across K support the membership; a jump means the cluster is splitting or merging with the field.</div>
+            <div class="text-xs text-gray-400 mb-2">GMM components in (pmRA, pmDE, Plx) space. The <span class="text-green-400 font-semibold">cluster</span> is <span id="gmm-rule-text">the component picked by the cluster-component rule</span>; PMemb = P(star &isin; that component). <span id="gmm-bic-line" class="font-mono text-gray-500"></span></div>
+            <div class="text-xs text-gray-400 mt-3 mb-1">K-robustness: member count each K would give (same cluster rule). Stable counts across K support the membership; a jump means the cluster is splitting or merging with the field.</div>
             <table class="w-full text-[11px] font-mono text-gray-300 mb-2"><thead><tr class="text-gray-500 text-left"><th class="pr-3">K</th><th class="pr-3">BIC</th><th class="pr-3">members</th><th class="pr-3">non-members</th><th class="pr-3">smallest comp. (stars)</th><th></th></tr></thead><tbody id="gmm-ktable-body"></tbody></table>
             <div id="gmm-methods-line" class="text-[10px] font-mono text-gray-500 leading-relaxed"></div>
             <table class="w-full text-[11px] font-mono text-gray-300"><thead><tr class="text-gray-500 text-left"><th class="pr-3">#</th><th class="pr-3">weight</th><th class="pr-3">stars</th><th class="pr-3">det&Sigma; (std. units)</th><th class="pr-3">pmRA &plusmn; sd</th><th class="pr-3">pmDE &plusmn; sd</th><th class="pr-3">Plx &plusmn; sd</th><th></th></tr></thead><tbody id="gmm-components-body"></tbody></table>

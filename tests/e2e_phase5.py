@@ -18,6 +18,7 @@ PORT = 8765
 CDN = os.environ.get('STARNEST_E2E_CDN', '')       # folder holding node_modules/gsap and node_modules/plotly.js-dist-min (page libraries served offline)
 N_CL, N_FLD = 150, 400                              # synthetic cluster / field stars
 GMM_TIMEOUT_MS = 120000
+DIST_PC, HALF_WIDTH_PC = 341, 195.5                 # window of the synthetic cluster (parallax 2.94 mas); the page has no default distance
 # =================================================================
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
@@ -65,6 +66,8 @@ def open_page(b, block_api=False):
 
 
 def run_gmm(pg):
+    pg.fill('#input-distance', str(DIST_PC))
+    pg.fill('#input-half-width', str(HALF_WIDTH_PC))
     pg.click('#btn-run-gmm')
     pg.wait_for_function("document.querySelector('#toast-container') && document.querySelector('#toast-container').innerText.includes('GMM complete')", timeout=GMM_TIMEOUT_MS)
 

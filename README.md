@@ -121,8 +121,9 @@ a truncated cone is an arbitrary subset of the sky, so re-export without a row l
 
 | Parameter | Default | What it is | How it is used |
 |---|---|---|---|
-| `DIST_LIT_PC` (`Dist_Lit`) | 341 pc | Literature distance of the cluster (UPK 545 in the example; **set your own**) | centre of the distance window |
+| `DIST_LIT_PC` (`Dist_Lit`) | 341 pc | Literature distance of the cluster (UPK 545 in the example; **set your own**). The web page starts empty and does not run without it; the Python function, the command line and the API keep 341 | centre of the distance window |
 | `HALF_WIDTH_PC` (`Half_Width`) | 195.5 pc | Half-width of the window | keep `abs(1000/(Plx - zp) - Dist_Lit) < Half_Width` |
+| `WINDOW_LOSS_WARN` | 0.10 | Window check: of the quality-cut stars that agree with the members in proper motion and parallax (at any distance), the share outside the window | from 10 % on the page warns and suggests a window that holds them. On the 25 DR4 test clusters it was 0 for the right window |
 | `PLX_ZP` (`Plx ZP`) | 0.0 mas | Parallax zero-point offset; the Gaia DR3 global value is about -0.017 mas [4] | distance = `1000 / (Plx - zp)` |
 | `CUTOFF` (`PMemb Cutoff`) | 0.5 | Membership probability limit | member: `PMemb >= cutoff`; non-member: `PMemb <= 1 - cutoff` |
 | `FEATURES` | pmRA, pmDE, Plx | Dimensions of the mixture | standardised as `(x - median) / std` |
@@ -148,9 +149,10 @@ Stage 1 applies **no** extinction: the member table carries only observed-plane 
 | `POST /api/compute-dynamics` | `dynamics.py` | Mass-segregation ratio sweep, tidal radius, relaxation time, optional galpy orbit and tail check |
 | `POST /api/fit-isochrone-likelihood` | `extinction_isochrone.py` | Likelihood fit of A_V, DM, equal-mass-binary fraction and outlier fraction; `dust_source` = `sfd` / `bayestar` / `free` |
 | `GET /api/download-irsa` | `api.py` | The filtered member file with the E(B-V) columns IRSA returned for every star |
+| `GET /api/session?filename=` | `api.py` | What the server still holds for this visitor (upload reply and newest GMM reply of that file); lets the page come back after a browser refresh |
 | `GET /api/hunt-reffert?name=` | `gmm.py` | Optional literature prefill; never applied automatically |
 
-`/api/run-gmm` also accepts optional `cluster_rule` (`smallest_det` or `closest_to_literature`, with `lit_pm` and `lit_plx`).
+`/api/run-gmm` also accepts optional `cluster_rule` (`smallest_det` or `closest_to_literature`, with `lit_pm` and `lit_plx`). Its reply states the rule used (`stats.cluster_rule`) and the window check (`stats.window`).
 Everything that needs an isochrone (binaries, dynamics, isochrone fit) requires the "Apply Extinction & Fetch PARSEC" step first.
 
 ### 3.2 Stage 2: extinction (`extinction_isochrone.py`, `ext_law.py`)
@@ -543,6 +545,8 @@ Then open **http://localhost:8000** in your browser. The badge at the bottom of 
 | 3 | Isochrone | Enter `logAge`, `[M/H]`, E(B-V) mode and extinction handling, run | IRSA E(B-V), PARSEC isochrone, CMD overlay, fit quality |
 | 4 | Kinematics | Pick the 3-D mode and frame | 3-D map and proper-motion vectors |
 | 5 | IMF | Set mass range, bins and `fit_min_logM` | mass function with Salpeter, Kroupa, Chabrier and reduced chi^2 |
+
+A browser refresh keeps the typed values, the open tab and, as long as the server still holds the session, the member list and the main plots; the extra panels need their button again. **Start over** clears everything.
 
 The workflow tracker on the Isochrone tab shows each network step (IRSA, PARSEC) in green or red with the server's message.
 

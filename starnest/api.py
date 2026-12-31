@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextvars
 import io
+import json
 import math
 import sklearn
 import os
@@ -26,6 +27,7 @@ import re
 import threading
 import time
 import uuid
+import zlib
 
 import numpy as np
 import pandas as pd
@@ -67,7 +69,8 @@ MAX_UPLOAD_MB = int(os.environ.get('STARNEST_MAX_UPLOAD_MB', 50))     # the publ
 
 def _new_state() -> dict:
     return dict(files={}, members=None, analysis=None, iso=None, parsec=None, imf_bins=None, imf_chi2=None, name='Cluster',
-                completeness=None, file_info={}, iso0=None, ext=None, gmm_diag=None, gmm_res=None, binaries=None, velocities=None, dynamics=None, isofit=None, imf_res=None, iso_stale=None, release=None, fit_min_override=None)
+                completeness=None, file_info={}, iso0=None, ext=None, gmm_diag=None, gmm_res=None, binaries=None, velocities=None, dynamics=None, isofit=None, imf_res=None, iso_stale=None, release=None, fit_min_override=None,
+                uploads={}, last_run=None)                     # uploads: name -> /upload-raw reply; last_run: the newest /run-gmm (GET /session gives both back after a page refresh)
 
 
 _SESSIONS: dict = {}                                           # sid -> {'s': state dict, 't': last use}
@@ -289,12 +292,14 @@ async def upload_raw(file: UploadFile = File(...), release: str = Form('auto'), 
         raise HTTPException(413, f'File too large ({len(df)} rows > {KEEP_ROWS_MAX}).')
     STATE['files'][name] = df
     STATE['file_info'][name] = info
-    return dict(filename=name, n_rows=len(df), release=info['release'], release_detected=info['release_detected'], schema=info['schema'],
+    reply = dict(filename=name, n_rows=len(df), release=info['release'], release_detected=info['release_detected'], schema=info['schema'],
                 epoch=info['epoch'], parallax_correction=info['parallax_correction'], missing_columns=GMM.validate_columns(df),
                 target=info['target'], warnings=info['warnings'], completeness=info['completeness'],
                 parallax_bias_median=info.get('parallax_bias_median'), n_parallax_corrected=info.get('n_parallax_corrected'),
                 photometric_offset=info.get('photometric_offset', 'none'), photometric_offset_values=info.get('photometric_offset_values'),
                 photometric_offset_g_max=info.get('photometric_offset_g_max'), n_photometry_shifted=info.get('n_photometry_shifted'))
+    STATE['uploads'][name] = reply
+    return reply
 
 
 @app.post(API_PREFIX + '/run-gmm')
@@ -391,8 +396,23 @@ def run_gmm(req: RunGmmReq):
                    parallax_correction=finfo.get('parallax_correction', 'none'), unvetted=GMM.unvetted_report(raw),
                    photometric_offset=finfo.get('photometric_offset', 'none'), gspphot=gspphot_crosscheck(members),
                    file_completeness=finfo.get('completeness'), file_warnings=finfo.get('warnings', [])),
-        classification_counts=members['Star_Type'].value_counts().to_dict())
-    return _none(out)
+        classification_counts=members['Star_Type'].value_counts().to_dict(), run_id=uuid.uuid4().hex[:12])
+    out['stats'].update(cluster_rule=p.get('cluster_rule') or GMM.CLUSTER_RULE, lit_pm=p.get('lit_pm') or GMM.LIT_PM, lit_plx=p.get('lit_plx') or GMM.LIT_PLX,
+                        window=dict(distance=_pv(p, 'distance_lit', 341.0), half_width=_pv(p, 'half_width', 195.5), distance_given=p.get('distance_lit') is not None,
+                                    **GMM.window_check(clean, res.members, _pv(p, 'distance_lit', 341.0), _pv(p, 'half_width', 195.5), zp)))
+    out = _none(out)
+    STATE['last_run'] = dict(run_id=out['run_id'], filename=p['filename'], blob=zlib.compress(json.dumps(out).encode(), 1))      # packed: a wide field is several MB
+    return out
+
+
+@app.get(API_PREFIX + '/session')
+def session_state(filename: str = ''):
+    """What the server still holds for this visitor, so the page can come back after a browser refresh. Changes nothing.
+    filename = the raw file the page was working on. Reply: upload = the /upload-raw reply of that file (None: not held any more);
+    run = the newest /run-gmm reply if it was made from that file, else None."""
+    up, last = STATE['uploads'].get(filename), STATE['last_run']
+    run = json.loads(zlib.decompress(last['blob'])) if up and last and last['filename'] == filename and STATE['members'] is not None else None
+    return dict(upload=up, run=run)
 
 
 @app.post(API_PREFIX + '/compute-cmd')

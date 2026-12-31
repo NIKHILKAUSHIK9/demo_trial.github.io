@@ -21,6 +21,12 @@
 - **Membership no longer depends on the row order or on lucky starts.** Each EM start is judged on its own (one collapsed start used to discard the whole K), three starts are placed on the densest clumps (`N_DENSE_STARTS`), and the stars are sorted before the fit. UPK 66 gave 69 or 481 members for the same stars. Python and browser engine; `optimizer: colab` is unchanged.
 - `limit_warning` in the `/api/compute-imf` reply and on the IMF page: the limit is not measured, or lies far below the lowest fitted mass.
 - The isochrone line is cut at the helium flash; stars are no longer compared with a line that no star follows.
+- Web app, distance: the distance box starts empty and is required (it used to hold 341 pc, the value of one cluster, and gave other clusters a wrong member list without a word). `gmm.window_check` warns when the window cuts the cluster and suggests one that holds it; a new file clears the distance of the file before.
+- Web app, wording: badge and text name the cluster rule and the choice of K that the run really used (they always said "smallest det").
+- Web app, colours: one colour for members and one for non-members on all membership plots; red now only means red giant.
+- Web app, phones: all five tabs are on the screen (three were outside it).
+- Web app, refresh: typed values, open tab, member list and main plots come back (`GET /api/session`); "Start over" clears them. `tests/test_first_fixes.py` covers these five points.
+- Web app, Isochrone page: "Apply Extinction & Fetch PARSEC" works on the first click. Leaving a box by clicking the button started an automatic refresh that disabled the button before the click counted, on slow servers every time.
 - Web app: the option lists of the dropdowns are dark with white text (the browser drew them white on white, so only the option under the pointer could be read), and the buttons inside the panels (Check reliability, Fit, Compute) have the same colour, white label and height as the main buttons instead of a faded grey label. `tests/test_ui_contrast.py` checks both.
 - `Pre-Main Sequence` label not used above logAge 8.7. README: the SFD mean covers a 5-arcmin radius, not a few degrees.
 - Results in README section 7 were produced BEFORE these changes and have not been re-run.

@@ -35,6 +35,20 @@ body {
 select option, select optgroup { background-color: #111629; color: #ffffff; }   /* = space-800 */
 select option:disabled { color: #6b7280; }
 
+.input-missing { border-color: rgba(251, 191, 36, 0.9) !important; box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.25); }   /* required box left empty */
+
+/* Phones: logo on its own row, all five page tabs side by side below it (before, three of them were outside the screen).
+   If a narrower screen cannot hold them the bar scrolls sideways. */
+@media (max-width: 639px) {
+  #navbar > div { flex-direction: column; height: auto; padding: 8px 10px; gap: 6px; }
+  #nav-links { width: 100%; justify-content: space-between; gap: 0; overflow-x: auto; scrollbar-width: none; }
+  #nav-links::-webkit-scrollbar { display: none; }
+  #nav-links .nav-btn { flex: 0 0 auto; padding: 9px 8px; font-size: 12px; min-height: 36px; }
+  #nav-pill { height: 36px; }
+  #pages-container, #engine-approx-banner { margin-top: 92px; }
+}
+@media (max-width: 350px) { #nav-links .nav-btn { padding: 9px 4px; } }
+
 input[type=number]::-webkit-inner-spin-button,
 input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 input[type=number] { -moz-appearance: textfield; }

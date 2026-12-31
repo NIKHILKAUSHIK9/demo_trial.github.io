@@ -318,11 +318,16 @@ def run_gmm(req: RunGmmReq):
              GOFAL_MAX=_pv(p, 'gofal_max', pre['GOFAL_MAX']), NPER_MIN=_pv(p, 'nper_min', pre['NPER_MIN']), DROP_UNRELIABLE=_pv(p, 'drop_unreliable', pre['DROP_UNRELIABLE']),
              KEEP_UNVETTED=_pv(p, 'keep_unvetted', pre['KEEP_UNVETTED']))
     clean = GMM.apply_quality_cuts(raw, q)
+    d_lit, half_width, auto = _pv(p, 'distance_lit', 341.0), _pv(p, 'half_width', 195.5), None
+    if p.get('half_width_mode') == 'auto' and p.get('distance_lit') is None:
+        raise HTTPException(400, 'The half width can only be calculated when the distance of the cluster is given.')
+    gmm_kw = dict(cutoff=_pv(p, 'cutoff', 0.5), k=p.get('k'), plx_zp=p.get('plx_zp', 0.0) or 0.0, optimizer=_pv(p, 'gmm_opt', GMM.OPTIMIZER),
+                  cluster_rule=p.get('cluster_rule') or GMM.CLUSTER_RULE, lit_pm=p.get('lit_pm') or GMM.LIT_PM, lit_plx=p.get('lit_plx') or GMM.LIT_PLX)
     try:
-        res = GMM.run_gmm(clean, distance_lit_pc=_pv(p, 'distance_lit', 341.0), half_width_pc=_pv(p, 'half_width', 195.5),
-                          cutoff=_pv(p, 'cutoff', 0.5), k=p.get('k'), plx_zp=p.get('plx_zp', 0.0) or 0.0,
-                          optimizer=_pv(p, 'gmm_opt', GMM.OPTIMIZER), cluster_rule=p.get('cluster_rule') or GMM.CLUSTER_RULE,
-                          lit_pm=p.get('lit_pm') or GMM.LIT_PM, lit_plx=p.get('lit_plx') or GMM.LIT_PLX)
+        if p.get('half_width_mode') == 'auto':
+            auto = GMM.auto_half_width(clean, d_lit, **gmm_kw)
+            half_width = auto['half_width']
+        res = GMM.run_gmm(clean, distance_lit_pc=d_lit, half_width_pc=half_width, **gmm_kw)
     except ValueError as e:
         raise HTTPException(400, str(e))
     zp = p.get('plx_zp', 0.0) or 0.0
@@ -365,7 +370,7 @@ def run_gmm(req: RunGmmReq):
     STATE['gmm_res'], STATE['binaries'], STATE['velocities'], STATE['dynamics'], STATE['isofit'], STATE['imf_res'] = res, None, None, None, None, None
     STATE['imf_bins'], STATE['imf_chi2'], STATE['gmm_diag'], STATE['fit_min_override'] = None, None, None, None
     # measured completeness: quality-cut survivors / raw stars, both inside the same distance window (see gmm.completeness_curve)
-    raw_win = GMM.distance_window(raw, _pv(p, 'distance_lit', 341.0), _pv(p, 'half_width', 195.5), zp)
+    raw_win = GMM.distance_window(raw, d_lit, half_width, zp)
     clean_win = res.working
     if GMM.COMPLETE_PREFILTER and p.get('complete_prefilter', True) is not False and len(res.members) >= 5:
         # same cluster-compatible subset on both sides of the ratio: raw (before quality cuts) vs cleaned (after)
@@ -389,7 +394,7 @@ def run_gmm(req: RunGmmReq):
                      field_color=field[col].tolist(), field_gmag=field[g].tolist()),
         stats=dict(n_input=len(clean), total=s['n_in_window'], n_fit=s['n_fit'], k=s['k'], bic={str(k): v for k, v in res.bic.items()},
                    cluster_component=res.cluster_component, components=res.components, k_table=res.k_table,
-                   methods=dict(engine='scikit-learn ' + sklearn.__version__ + ' GaussianMixture(full)', optimizer=optimizer_used, tol=(GMM.GMM_TOL if optimizer_used == 'converged' else 1e-3), max_iter=(GMM.GMM_MAX_ITER if optimizer_used == 'converged' else 100), n_init=GMM.N_INIT, n_dense_starts=(GMM.N_DENSE_STARTS if optimizer_used == 'converged' else 0), reg_covar=1e-6, random_state=GMM.RANDOM_STATE, k_mode=('fixed' if p.get('k') else 'BIC over 2..6'), cutoff=_pv(p, 'cutoff', 0.5), distance_lit=_pv(p, 'distance_lit', 341.0), half_width=_pv(p, 'half_width', 195.5), plx_zp=zp), members=s['n_members'], field=s['n_non_members'], threshold=_pv(p, 'cutoff', 0.5),
+                   methods=dict(engine='scikit-learn ' + sklearn.__version__ + ' GaussianMixture(full)', optimizer=optimizer_used, tol=(GMM.GMM_TOL if optimizer_used == 'converged' else 1e-3), max_iter=(GMM.GMM_MAX_ITER if optimizer_used == 'converged' else 100), n_init=GMM.N_INIT, n_dense_starts=(GMM.N_DENSE_STARTS if optimizer_used == 'converged' else 0), reg_covar=1e-6, random_state=GMM.RANDOM_STATE, k_mode=('fixed' if p.get('k') else 'BIC over 2..6'), cutoff=_pv(p, 'cutoff', 0.5), distance_lit=d_lit, half_width=half_width, plx_zp=zp), members=s['n_members'], field=s['n_non_members'], threshold=_pv(p, 'cutoff', 0.5),
                    mss_metric=round(s['mss'], 4), median_plx=round(s['median_plx'], 4) if math.isfinite(s['median_plx']) else 0,
                    distance_from_members_pc=round(dist, 1) if math.isfinite(dist) else 0,
                    release=release, quality_preset=preset_name, quality_used={k: v for k, v in q.items() if k not in ('E_PMRA_MAX', 'E_PMDE_MAX')},
@@ -398,8 +403,9 @@ def run_gmm(req: RunGmmReq):
                    file_completeness=finfo.get('completeness'), file_warnings=finfo.get('warnings', [])),
         classification_counts=members['Star_Type'].value_counts().to_dict(), run_id=uuid.uuid4().hex[:12])
     out['stats'].update(cluster_rule=p.get('cluster_rule') or GMM.CLUSTER_RULE, lit_pm=p.get('lit_pm') or GMM.LIT_PM, lit_plx=p.get('lit_plx') or GMM.LIT_PLX,
-                        window=dict(distance=_pv(p, 'distance_lit', 341.0), half_width=_pv(p, 'half_width', 195.5), distance_given=p.get('distance_lit') is not None,
-                                    **GMM.window_check(clean, res.members, _pv(p, 'distance_lit', 341.0), _pv(p, 'half_width', 195.5), zp)))
+                        window=dict(distance=d_lit, half_width=half_width, distance_given=p.get('distance_lit') is not None,
+                                    half_width_source='calculated' if auto else 'typed' if p.get('half_width') is not None else 'default', auto=auto,
+                                    **GMM.window_check(clean, res.members, d_lit, half_width, zp)))
     out = _none(out)
     STATE['last_run'] = dict(run_id=out['run_id'], filename=p['filename'], blob=zlib.compress(json.dumps(out).encode(), 1))      # packed: a wide field is several MB
     return out

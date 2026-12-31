@@ -67,18 +67,19 @@
     <!-- PAGE: HOME -->
     <section id="page-home" class="page-section is-active p-6">
       <div class="max-w-4xl mx-auto text-center mt-10 mb-16">
-        <p class="text-accent-cyan/60 text-xs uppercase tracking-[0.3em] mb-4 font-medium">Gaia DR3 Pipeline</p>
+        <p class="text-accent-cyan/60 text-xs uppercase tracking-[0.3em] mb-4 font-medium">Gaia DR3 &amp; DR4 Pipeline</p>
         <div class="w-16 h-px bg-gradient-to-r from-transparent via-accent-cyan/50 to-transparent mx-auto mb-6"></div>
         <h1 class="text-4xl md:text-5xl font-extrabold bg-clip-text text-transparent bg-gradient-to-r from-accent-cyan via-accent-purple to-accent-violet leading-tight mb-6">Photometric &amp; Kinematic Study of Open Star Clusters</h1>
         <div class="max-w-3xl mx-auto text-left space-y-4">
           <p class="text-gray-400 leading-relaxed text-base">Open clusters are among the best natural laboratories for stellar evolution: their stars formed together, share a common age and chemical composition, and lie at nearly the same distance. Turning raw survey data into cluster parameters, however, normally means stitching together separate scripts for quality cuts, membership selection, extinction correction, isochrone fitting and mass-function analysis.</p>
-          <p class="text-gray-400 leading-relaxed text-base">This application automates that full workflow for <em class="text-gray-300">Gaia DR3</em> data and accompanies our study of six open clusters (Haffner 14, Melotte 111, NGC 2910, Ruprecht 147, UBC 52, UPK 545) spanning a wide range of log(age/yr).</p>
+          <p class="text-gray-400 leading-relaxed text-base">StarNest does all of this in one place for <em class="text-gray-300">Gaia DR3</em> and <em class="text-gray-300">Gaia DR4</em> data (DR4 support is experimental). From one catalogue file it finds the member stars with a Gaussian mixture model inside a distance window calculated from the data, corrects for interstellar dust, compares the stars with PARSEC isochrones, and measures the motions, the total mass and the mass function of the cluster. Every plot can be saved as an image, and the main tables as CSV files.</p>
+          <p class="text-gray-400 leading-relaxed text-base">It accompanies our study of six open clusters (Haffner 14, Melotte 111, NGC 2910, Ruprecht 147, UBC 52, UPK 545), now being extended with 25 clusters from Gaia DR4. Together they cover ages from about 20 million to 2 billion years, log(age/yr) = 7.3 to 9.3.</p>
         </div>
       </div>
 
       <div id="home-workflow" class="max-w-6xl mx-auto mb-16">
         <h2 class="text-xl font-bold mb-2 text-center">What the pipeline does</h2>
-        <p class="text-gray-500 text-sm text-center mb-8">Six stages from raw Gaia DR3 catalogue to mass function &mdash; hover (or tap) a stage for details</p>
+        <p class="text-gray-500 text-sm text-center mb-8">Six stages from a raw Gaia catalogue to the mass function &mdash; hover (or tap) a stage for details</p>
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
           <div class="wf-tile glass-card" tabindex="0" role="button" aria-label="Quality filtering: show details" style="--c1:#00d4ff;--c2:#3b82f6">
             <div class="wf-ooze" aria-hidden="true"><i class="wf-main"></i><i style="--x:6%;--d:0ms;--z:5.2"></i><i style="--x:22%;--d:70ms;--z:5.8"></i><i style="--x:38%;--d:30ms;--z:6.2"></i><i style="--x:55%;--d:110ms;--z:6.0"></i><i style="--x:71%;--d:50ms;--z:5.8"></i><i style="--x:88%;--d:90ms;--z:5.4"></i><i style="--x:97%;--d:20ms;--z:5.0"></i></div>
@@ -189,14 +190,14 @@
         <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
           <div class="glass-card rounded-2xl p-6 border border-white/[0.06] bg-white/[0.03]">
             <h3 class="text-base font-semibold mb-2 flex items-center gap-2"><i class="fas fa-play text-accent-cyan"></i> How to use it</h3>
-            <p class="text-sm text-gray-400 leading-relaxed">Upload a Gaia DR3 CSV for your cluster, enter its literature distance and window, adjust the quality cuts and membership cutoff, then run the GMM and continue through extinction &amp; isochrone, kinematics and the mass function.</p>
+            <p class="text-sm text-gray-400 leading-relaxed">Upload a Gaia DR3 or DR4 CSV for your cluster and type its literature distance (leave the half width empty to have it calculated). Adjust the quality cuts and membership cutoff if needed, then run the GMM and continue through extinction &amp; isochrone, kinematics and the mass function.</p>
           </div>
           <div class="glass-card rounded-2xl p-6 border border-white/[0.06] bg-white/[0.03]">
             <h3 class="text-base font-semibold mb-2 flex items-center gap-2"><i class="fas fa-triangle-exclamation text-yellow-400"></i> Caveats</h3>
             <p class="text-sm text-gray-400 leading-relaxed">Ages of clusters without a clear main-sequence turn-off are uncertain, and mass-function slopes for low-<i>N</i> clusters are consistent with, not tight constraints on, the Salpeter value. Results are exploratory and not a substitute for detailed follow-up.</p>
           </div>
         </div>
-        <p class="text-xs text-gray-500 text-center mt-6">Data: ESA Gaia DR3 &middot; Isochrones: PARSEC &middot; Cluster parameters: COCD</p>
+        <p class="text-xs text-gray-500 text-center mt-6">Data: ESA Gaia DR3 and DR4 &middot; Isochrones: PARSEC &middot; Cluster parameters: COCD</p>
       </div>
 
       <div class="max-w-6xl mx-auto mb-16">
@@ -369,14 +370,14 @@
               </div>
               <div class="relative">
                 <label for="input-half-width" class="text-xs text-gray-400">Half Width</label>
-                <input id="input-half-width" type="number" step="0.1" value="195.5" class="w-full bg-white/[0.04] border border-white/[0.08] rounded-lg px-3 py-2 text-sm text-white focus:border-accent-cyan/50 focus:outline-none">
+                <input id="input-half-width" type="number" step="0.1" value="" placeholder="auto" title="Empty = calculated from your file (recommended)" aria-describedby="distance-hint" class="w-full bg-white/[0.04] border border-white/[0.08] rounded-lg px-3 py-2 text-sm text-white focus:border-accent-cyan/50 focus:outline-none">
               </div>
               <div class="relative">
                 <label for="input-cutoff" class="text-xs text-gray-400">PMemb Cutoff</label>
                 <input id="input-cutoff" type="number" step="0.05" min="0.1" max="0.95" value="0.5" class="w-full bg-white/[0.04] border border-white/[0.08] rounded-lg px-3 py-2 text-sm text-white focus:border-accent-cyan/50 focus:outline-none">
               </div>
             </div>
-            <p id="distance-hint" class="text-[11px] text-gray-400 leading-relaxed -mt-1">Type the distance of <b>this</b> cluster (literature value). The window is distance &plusmn; half width.</p>
+            <p id="distance-hint" class="text-[11px] text-gray-400 leading-relaxed -mt-1">Type the distance of <b>this</b> cluster (literature value). The window is distance &plusmn; half width. Leave the half width <b>empty</b> to have it calculated from the parallaxes in your file; the value used is shown after the run.</p>
 
             <div class="grid grid-cols-2 gap-2">
               <div class="relative">
@@ -463,6 +464,7 @@
               <div>MSS: <span id="stat-mss" class="text-yellow-400 font-mono font-semibold">-</span></div>
               <div>Member Dist: <span id="stat-mem-dist" class="text-accent-cyan font-mono font-semibold">-</span></div>
             </div>
+            <p id="gmm-window-used" class="text-xs text-gray-300 mt-2 leading-relaxed"></p>
           </div>
 
           <div id="gmm-components-box" class="rounded-xl p-4 border border-white/[0.06] bg-white/[0.03] backdrop-blur-sm hidden overflow-x-auto">
@@ -988,7 +990,7 @@
         <p class="flex items-start gap-2 text-[11px] text-gray-500 leading-relaxed"><i class="fas fa-shield-halved text-emerald-400 mt-0.5"></i><span>Privacy: uploaded cluster <code class="text-gray-400">.csv</code> catalogues are processed only within your session (in your browser, or in temporary server-session memory when the Python backend is used) and are never permanently stored.</span></p>
       </div>
     </div>
-    <div class="border-t border-white/[0.05] py-4 text-center text-[11px] text-gray-600">&copy; 2025&ndash;2026 StarNest research team &middot; Data: ESA Gaia DR3 &middot; Isochrones: PARSEC &middot; Cluster parameters: COCD</div>
+    <div class="border-t border-white/[0.05] py-4 text-center text-[11px] text-gray-600">&copy; 2025&ndash;2026 StarNest research team &middot; Data: ESA Gaia DR3 and DR4 &middot; Isochrones: PARSEC &middot; Cluster parameters: COCD</div>
   </footer>
 
   <!-- ===== Footer variant B: slim status bar (workspace tabs only) ===== -->
@@ -1027,6 +1029,7 @@
     </div>
   </div>
 
+  <script src="assets/js/plot-tools.js"></script>
   <script src="assets/js/app.js"></script>
   <script src="assets/js/panels.js"></script>
   <script src="assets/js/release.js"></script>

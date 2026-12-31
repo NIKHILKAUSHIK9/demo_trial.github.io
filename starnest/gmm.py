@@ -73,9 +73,21 @@ G_BIN_MIN_RAW = 5            # a G bin with fewer raw stars than this is too noi
 G_LIM_RULE = 'contiguous'    # 'contiguous': G_lim = faintest bin reached before the fraction first drops below COMPLETE_FRAC (robust to a noisy faint tail)
                              # 'faintest'  : G_lim = faintest bin anywhere with fraction >= COMPLETE_FRAC
 COMPLETE_PREFILTER = True    # measure completeness on raw stars that are PM/parallax-compatible with the cluster (else on every window star)
-WINDOW_LOSS_WARN = 0.10      # distance window: warn when this share of the cluster-like stars lies outside it (it was 0 for the good window of each of the 25 DR4 clusters)
+WINDOW_LOSS_WARN = 0.10      # distance window: warn when this share of the cluster-like stars lies outside it
+WINDOW_CONTROLS = 8          # chance matches (field stars that look like members) are counted at this many places around the cluster in proper motion and subtracted
+WINDOW_CONTROL_SHIFT = 8.0   # ... this many sigma away from it. Without this a rich field raises false alarms: HXHWL 13 'lost' 13 % in a 5 sigma window
 WINDOW_MIN_LIKE = 10         # ... and only if at least this many cluster-like stars were found
-WINDOW_HW_STEP = 10.0        # pc, the suggested half width is rounded up to this step
+WINDOW_HW_STEP = 10.0        # pc, a calculated half width is rounded up to this step
+NOT_COMPACT_RATIO = 3.0      # members whose parallaxes scatter more than this x their median error AND more than NOT_COMPACT_PC along the line of sight
+NOT_COMPACT_PC = 20.0        # (robust 1 sigma) are not one cluster: the mixture has picked field stars. The 25 DR4 clusters have ratios of 0.7 to 1.5
+HALF_WIDTH_NSIG = 5.0        # calculated half width: the window reaches this many sigma of the member parallaxes (sigma = the larger of their robust scatter and
+                             # their median error). Fake clusters with known members in 25 real DR4 fields: 1 / 2 / 3 sigma find 70 / 87 / 91 % of the
+                             # members and make Gamma 0.61 / 0.21 / 0.05 flatter than 5 sigma does (the window loses the faint stars first: they have the
+                             # largest parallax errors); 4 to 8 sigma give the same members and the same Gamma within 0.02, without more field stars
+HALF_WIDTH_MAX_FRAC = 0.6    # ... but never more than this fraction of the parallax itself (a far cluster would get an endless window: 1/plx blows up)
+HALF_WIDTH_N_NEAR = 200      # stars nearest in parallax to the typed distance: their median error sets the window of the first pass
+HALF_WIDTH_PASS1_NSIG = 3.0  # ... at this many sigma (field stars have larger errors than the members, and a very wide window hides the cluster in a rich field)
+HALF_WIDTH_PASS1_FRAC = 0.25 # ... and at least this fraction of the typed distance, because published distances can be off by 10-20 %
 G_FRACTION_MODE = 'cumulative'   # 'cumulative': f(<G) = N_clean(<G)/N_raw(<G) (smooth, works for ~30-star clusters) | 'differential': per-bin ratio
 COMPLETE_NORM = 'plateau'    # 'plateau': threshold = COMPLETE_FRAC x bright-end plateau (loss that is independent of magnitude -- RUWE / binaries -- does
                              #            not move the limit; only the magnitude-dependent drop does) | 'absolute': threshold = COMPLETE_FRAC as is
@@ -207,7 +219,7 @@ def distance_window(df: pd.DataFrame, distance_lit_pc: float = DIST_LIT_PC, half
 
 
 def cluster_compatible(raw_window: pd.DataFrame, members: pd.DataFrame, chi2_pm: float | None = None,
-                       nsig_plx: float | None = None) -> pd.DataFrame:
+                       nsig_plx: float | None = None, pm_shift=(0.0, 0.0)) -> pd.DataFrame:
     """Raw window stars whose astrometry is consistent with the cluster, judged WITH their own errors.
     TERMINOLOGY: mu_c, sigma_c = median and std of the member pmRA / pmDE / Plx (the intrinsic cluster spread); e = a star's Gaia error;
     chi2_pm = sum over (pmRA, pmDE) of (pm - mu_c)^2 / (sigma_c^2 + e_pm^2) (2 dof); dPlx = |Plx - mu_c| / sqrt(sigma_c^2 + e_Plx^2).
@@ -222,39 +234,104 @@ def cluster_compatible(raw_window: pd.DataFrame, members: pd.DataFrame, chi2_pm:
     sd = {k: float(members[c[k]].std(ddof=0)) for k in ('pmra', 'pmde', 'plx')}
     def e(col):                                       # missing error -> 0 (star then has to match on the intrinsic spread alone)
         return raw_window[col].fillna(0.0) if col in raw_window else 0.0
+    mu['pmra'], mu['pmde'] = mu['pmra'] + pm_shift[0], mu['pmde'] + pm_shift[1]              # (0, 0) = the cluster; other places count chance matches
     chi2 = ((raw_window[c['pmra']] - mu['pmra']) ** 2 / (sd['pmra'] ** 2 + e(c['e_pmra']) ** 2)
             + (raw_window[c['pmde']] - mu['pmde']) ** 2 / (sd['pmde'] ** 2 + e(c['e_pmde']) ** 2))
     dplx = (raw_window[c['plx']] - mu['plx']).abs() / np.sqrt(sd['plx'] ** 2 + e(c['e_plx']) ** 2)
     return raw_window.loc[(chi2 < chi2_pm) & (dplx < nsig_plx)].copy()
 
 
+def half_width_rule(plx, e_plx, distance_lit_pc: float, nsig: float | None = None) -> dict:
+    """Half width (pc) that holds a cluster with these member parallaxes (zero-point already subtracted).
+    TERMINOLOGY: scatter = 1.4826 x MAD of the parallaxes (robust sigma); error = median parallax error; sigma = the larger of the two;
+    edges = median parallax -+ nsig x sigma turned into distances. The far edge lies further away in pc than the near one because d = 1000 / Plx.
+    WORKFLOW: 1) median, scatter, error; 2) edges in mas; 3) edges in pc; 4) the edge farthest from the TYPED distance, rounded up to WINDOW_HW_STEP."""
+    nsig = HALF_WIDTH_NSIG if nsig is None else nsig
+    x = np.asarray(plx, float)
+    ok = np.isfinite(x) & (x > 0)
+    x, e = x[ok], np.asarray(e_plx, float)[ok]
+    p0 = float(np.median(x))
+    scatter = 1.4826 * float(np.median(np.abs(x - p0)))
+    error = float(np.nanmedian(e)) if np.isfinite(e).any() else 0.0
+    sigma = max(scatter, error)
+    depth = 1000.0 * float(np.sqrt(max(0.0, scatter ** 2 - error ** 2))) / p0 ** 2           # pc along the line of sight, errors taken out
+    w = min(nsig * sigma, HALF_WIDTH_MAX_FRAC * p0)
+    near, far = 1000.0 / (p0 + w), 1000.0 / (p0 - w)
+    edge = max(far - distance_lit_pc, distance_lit_pc - near)
+    return dict(half_width=float(np.ceil(edge / WINDOW_HW_STEP) * WINDOW_HW_STEP), nsig=float(nsig), sigma_plx=sigma, scatter_plx=scatter, error_plx=error,
+                uses='scatter' if scatter > error else 'error', median_distance=1000.0 / p0, near_pc=near, far_pc=far, n=int(len(x)),
+                depth_pc=depth, compact=bool(not (scatter > NOT_COMPACT_RATIO * error and depth > NOT_COMPACT_PC)))
+
+
+def auto_half_width(clean: pd.DataFrame, distance_lit_pc: float, plx_zp: float = PLX_ZP, nsig: float | None = None, **gmm_kw) -> dict:
+    """Half width calculated from the file when the user gives only the distance.
+    TERMINOLOGY: pass 1 = a first GMM that is used ONLY to measure the parallax scatter and error of the cluster stars.
+    WORKFLOW: 1) median parallax error of the quality-cut stars nearest to the typed distance -> starting window (half_width_rule, at least
+    HALF_WIDTH_PASS1_FRAC of the distance); 2) pass 1 in that window;
+    3) half_width_rule on the pass-1 members -> the half width to use. If pass 1 finds no compact group the starting window is returned (basis 'field').
+    No colour, magnitude, isochrone or mass enters, so the window cannot be tuned to a nicer CMD or mass function."""
+    plx, err = clean[COL['plx']] - plx_zp, clean[COL['e_plx']]
+    p0 = 1000.0 / distance_lit_pc
+    near = err[(plx - p0).abs().nsmallest(HALF_WIDTH_N_NEAR).index]
+    start = half_width_rule(np.full(len(near), p0), near, distance_lit_pc, HALF_WIDTH_PASS1_NSIG)
+    start['half_width'] = max(start['half_width'], float(np.ceil(HALF_WIDTH_PASS1_FRAC * distance_lit_pc / WINDOW_HW_STEP) * WINDOW_HW_STEP))
+    out = dict(start, basis='field', pass1_half_width=start['half_width'], n_pass1=0)
+    try:
+        m = run_gmm(clean, distance_lit_pc, start['half_width'], plx_zp=plx_zp, **gmm_kw).members
+    except ValueError:                                       # too few stars or no stable fit: keep the starting window, the main run reports the problem
+        return out
+    if len(m) < WINDOW_MIN_LIKE:
+        return out
+    r = half_width_rule(m[COL['plx']] - plx_zp, m[COL['e_plx']], distance_lit_pc, nsig)
+    if not r['compact']:                                     # field stars, not a cluster: their spread says nothing about the cluster
+        return out
+    return dict(r, basis='members', pass1_half_width=start['half_width'], n_pass1=int(len(m)))
+
+
 def window_check(clean: pd.DataFrame, members: pd.DataFrame, distance_lit_pc: float, half_width_pc: float, plx_zp: float = PLX_ZP) -> dict:
     """Did the typed distance window cut the cluster? (A wrong distance still returns a member list that looks fine.)
     TERMINOLOGY: cluster-like stars = quality-cut stars ANYWHERE along the line of sight whose proper motion and parallax agree with the members within
-    their own errors (cluster_compatible); lost_frac = share of them outside the window. A window that holds the whole cluster gives 0; one that cuts it
-    gives about the share of members lost, because the stars just beyond the edge still match the members within their parallax errors.
-    WORKFLOW: 1) cluster-like stars over all distances; 2) lost_frac; 3) if >= WINDOW_LOSS_WARN: message + suggested window from these stars
-    (half width = the larger of 3 robust sigma of the parallaxes and 3 median parallax errors, farthest edge from the distance, rounded up)."""
-    out = dict(lost_frac=None, n_like=0, suggest_distance=None, suggest_half_width=None, message=None)
+    their own errors (cluster_compatible); chance matches = field stars that pass the same test at WINDOW_CONTROLS places around the cluster in proper motion;
+    lost_frac = share of the cluster-like stars outside the window, chance matches subtracted. A window that holds the whole cluster gives about 0; one that
+    cuts it gives about the share of members lost, because the stars just beyond the edge still match the members within their parallax errors.
+    WORKFLOW: 1) are the members one compact group (half_width_rule)? 2) cluster-like stars over all distances minus chance matches; 3) lost_frac;
+    4) message + suggested window (half_width_rule on these stars) if lost_frac >= WINDOW_LOSS_WARN, or if the typed distance lies outside that window."""
+    out = dict(lost_frac=None, n_like=0, n_field=None, suggest_distance=None, suggest_half_width=None, message=None)
     if len(members) < 5:
         return out
-    like = cluster_compatible(clean, members)
-    plx = like[COL['plx']] - plx_zp
-    like, plx = like[plx > 0], plx[plx > 0]
+    c = COL
+    own = half_width_rule(members[c['plx']] - plx_zp, members[c['e_plx']], distance_lit_pc)
+    if not own['compact']:
+        out['message'] = (f'These {len(members)} stars are not one compact group: their parallaxes scatter {own["scatter_plx"] / max(own["error_plx"], 1e-9):.0f} times more than their errors '
+                          f'(about {own["depth_pc"]:.0f} pc in depth), so they are probably field stars. Check the distance, or choose the rule "Closest to literature" and give the proper motion and parallax of the cluster.')
+        return out
+
+    def count(shift=(0.0, 0.0)):
+        x = cluster_compatible(clean, members, pm_shift=shift)
+        x = x[(x[c['plx']] - plx_zp) > 0]
+        return x, int(((1000.0 / (x[c['plx']] - plx_zp) - distance_lit_pc).abs() >= half_width_pc).sum())
+    like, n_out = count()
     if len(like) < WINDOW_MIN_LIKE:
         return out
-    lost = float(((1000.0 / plx - distance_lit_pc).abs() >= half_width_pc).mean())
-    out.update(lost_frac=round(lost, 4), n_like=int(len(like)))
-    if lost < WINDOW_LOSS_WARN:
-        return out
-    p0 = float(plx.median())
-    s = 3 * max(1.4826 * float((plx - p0).abs().median()), float(like[COL['e_plx']].median()) if COL['e_plx'] in like else 0.0)
-    d0 = 1000.0 / p0
-    edge = max(1000.0 / (p0 - s) - d0 if p0 > s else d0, d0 - 1000.0 / (p0 + s))
-    hw = float(np.ceil(edge / WINDOW_HW_STEP) * WINDOW_HW_STEP)
-    out.update(suggest_distance=round(d0), suggest_half_width=hw,
-               message=f'About {100 * lost:.0f} % of the stars that share the motion and parallax of these members lie outside your window ({distance_lit_pc:g} \u00b1 {half_width_pc:g} pc). '
-                       f'These stars centre on {d0:.0f} pc. Check the distance of this cluster; {d0:.0f} \u00b1 {hw:g} pc would hold them.')
+    size = [WINDOW_CONTROL_SHIFT * float(np.hypot(members[c[k]].std(ddof=0), members[c[e]].median())) for k, e in (('pmra', 'e_pmra'), ('pmde', 'e_pmde'))]
+    ctrl = [count((size[0] * np.cos(t), size[1] * np.sin(t))) for t in 2 * np.pi * np.arange(WINDOW_CONTROLS) / WINDOW_CONTROLS]
+    f_all, f_out = float(np.mean([len(x) for x, _ in ctrl])), float(np.mean([o for _, o in ctrl]))
+    lost = min(1.0, max(0.0, n_out - f_out) / max(1.0, len(like) - f_all))
+    out.update(lost_frac=round(lost, 4), n_like=int(len(like)), n_field=round(f_all, 1))
+    x, e = (like[c['plx']] - plx_zp).to_numpy(float), like[c['e_plx']].to_numpy(float)
+    r = half_width_rule(np.full(len(x), np.median(x)), e, 1000.0 / float(np.median(x)))
+    for _ in range(5):                                       # leave out chance matches far from the cluster before measuring its distance and spread
+        ok = np.abs(x - 1000.0 / r['median_distance']) < HALF_WIDTH_NSIG * r['sigma_plx']
+        r = half_width_rule(x[ok], e[ok], 1000.0 / float(np.median(x[ok])))
+    d0, hw = r['median_distance'], r['half_width']
+    if lost >= WINDOW_LOSS_WARN:
+        out['message'] = (f'About {100 * lost:.0f} % of the stars that share the motion and parallax of these members lie outside your window ({distance_lit_pc:g} \u00b1 {half_width_pc:g} pc). '
+                          f'These stars centre on {d0:.0f} pc. Check the distance of this cluster; {d0:.0f} \u00b1 {hw:g} pc would hold them.')
+    elif abs(distance_lit_pc - d0) > hw:                     # a wide window can hold a cluster that is not at the typed distance: is it the right cluster?
+        out['message'] = (f'The stars found centre on {d0:.0f} pc ({r["near_pc"]:.0f} to {r["far_pc"]:.0f} pc), but you typed {distance_lit_pc:g} pc. '
+                          f'Check the distance, or whether this is the cluster you want; {d0:.0f} \u00b1 {hw:g} pc would hold these stars.')
+    if out['message']:
+        out.update(suggest_distance=round(d0), suggest_half_width=hw)
     return out
 
 
@@ -478,8 +555,10 @@ def run_gmm(df_clean: pd.DataFrame, distance_lit_pc: float = DIST_LIT_PC, half_w
     X = wd[list(features)].dropna()
     k_lo, k_hi = (k, k) if k is not None else k_range
     if len(X) < MIN_STARS_PER_COMPONENT * k_hi:
-        raise ValueError(f'Only {len(X)} stars in distance window; need >= {MIN_STARS_PER_COMPONENT * k_hi}. '
-                         'Check distance / half-width / quality cuts.')
+        px = df_clean[plx] - plx_zp
+        lo, hi = np.percentile(1000.0 / px[px > 0], [5, 95]) if (px > 0).any() else (np.nan, np.nan)
+        raise ValueError(f'Only {len(X)} stars in distance window ({distance_lit_pc:g} \u00b1 {half_width_pc:g} pc); need >= {MIN_STARS_PER_COMPONENT * k_hi}. Check distance / half-width / quality cuts.'
+                         + (f' Most stars of this file lie between {lo:.0f} and {hi:.0f} pc.' if np.isfinite(lo) else ''))
     Z = _standardise(X)
     x_med, x_sd = X.median(), X.std(ddof=0)
     pick = lambda g: _cluster_component(g, x_med, x_sd, cluster_rule, lit_pm, lit_plx, list(features))

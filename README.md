@@ -122,8 +122,9 @@ a truncated cone is an arbitrary subset of the sky, so re-export without a row l
 | Parameter | Default | What it is | How it is used |
 |---|---|---|---|
 | `DIST_LIT_PC` (`Dist_Lit`) | 341 pc | Literature distance of the cluster (UPK 545 in the example; **set your own**). The web page starts empty and does not run without it; the Python function, the command line and the API keep 341 | centre of the distance window |
-| `HALF_WIDTH_PC` (`Half_Width`) | 195.5 pc | Half-width of the window | keep `abs(1000/(Plx - zp) - Dist_Lit) < Half_Width` |
-| `WINDOW_LOSS_WARN` | 0.10 | Window check: of the quality-cut stars that agree with the members in proper motion and parallax (at any distance), the share outside the window | from 10 % on the page warns and suggests a window that holds them. On the 25 DR4 test clusters it was 0 for the right window |
+| `HALF_WIDTH_PC` (`Half_Width`) | web page: empty = calculated; Python, command line, API: 195.5 pc | Half-width of the window | keep `abs(1000/(Plx - zp) - Dist_Lit) < Half_Width` |
+| `HALF_WIDTH_NSIG` | 5 | Calculated half width: how many sigma of the member parallaxes the window reaches (sigma = larger of their robust scatter and their median error) | see "How the half width is calculated" below |
+| `WINDOW_LOSS_WARN` | 0.10 | Window check: of the quality-cut stars that agree with the members in proper motion and parallax (at any distance), the share outside the window, chance matches of field stars subtracted | from 10 % on the page warns and suggests a window that holds them |
 | `PLX_ZP` (`Plx ZP`) | 0.0 mas | Parallax zero-point offset; the Gaia DR3 global value is about -0.017 mas [4] | distance = `1000 / (Plx - zp)` |
 | `CUTOFF` (`PMemb Cutoff`) | 0.5 | Membership probability limit | member: `PMemb >= cutoff`; non-member: `PMemb <= 1 - cutoff` |
 | `FEATURES` | pmRA, pmDE, Plx | Dimensions of the mixture | standardised as `(x - median) / std` |
@@ -136,6 +137,17 @@ a truncated cone is an arbitrary subset of the sky, so re-export without a row l
 | `MIN_COMPONENT_STARS` | 5 | A fitted component with fewer stars is a collapsed (singular) solution | that start is dropped; K is excluded only when all its starts collapse |
 | `MIN_STARS_PER_COMPONENT` | 10 | Minimum window stars per component | error if `N < 10 x K_max` |
 | MSS | output | Mean Separation Score: mean over features of `(std_nonmember - std_member) / max(std)` | 1 = compact members on a broad field, 0 = no separation |
+
+**How the half width is calculated** (`gmm.auto_half_width`; web page: leave the box empty; command line and API: `half_width_mode: auto`).
+
+1. First pass: a GMM in a wide starting window (3 median parallax errors of the 200 stars nearest to the typed distance, at least 25 % of that distance). It is used only to measure the cluster.
+2. `sigma` = the larger of the robust scatter (1.4826 x MAD) and the median error of the parallaxes of those members.
+3. Window edges in parallax: median parallax -+ 5 `sigma`, turned into distances with 1000 / Plx.
+4. Half width = distance from the typed value to the farther edge, rounded up to 10 pc. Then the real GMM runs in that window.
+
+Example, UPK 185 at 546 pc: `sigma` = 0.063 mas, edges 1.51 and 2.14 mas = 662 and 467 pc, farther edge 116 pc away, half width 120 pc.
+
+Why 5 `sigma`: fake clusters with known members were put into the real DR4 fields of 25 clusters. The window loses faint stars first, because they have the largest parallax errors, so a narrow window makes the mass function too flat. Compared with 5 `sigma`, Gamma is flatter by 0.61 at 1, 0.21 at 2 and 0.05 at 3 `sigma`; between 4 and 8 `sigma` it changes by less than 0.02 and no extra field stars come in. No colour, magnitude or isochrone enters the calculation. **Do not choose the half width by which CMD or Gamma looks best**; state the rule and use it for every cluster.
 
 Stage 1 applies **no** extinction: the member table carries only observed-plane columns (`M_G_obs`, `bp_rp_obs`) and a provisional `Star_Type` (`Star_Type_plane` = observed). `M_G_corr`, `bp_rp_corr` and `MC_Mass` appear after stage 2, together with `E_BV_used` (the E(B-V) actually applied) and `Mass_quality` (`ok` / `approx`). An explicit `ebv_ui` in the stage-1 request is still honoured and stamped in `E_BV_used`.
 
@@ -152,7 +164,9 @@ Stage 1 applies **no** extinction: the member table carries only observed-plane 
 | `GET /api/session?filename=` | `api.py` | What the server still holds for this visitor (upload reply and newest GMM reply of that file); lets the page come back after a browser refresh |
 | `GET /api/hunt-reffert?name=` | `gmm.py` | Optional literature prefill; never applied automatically |
 
-`/api/run-gmm` also accepts optional `cluster_rule` (`smallest_det` or `closest_to_literature`, with `lit_pm` and `lit_plx`). Its reply states the rule used (`stats.cluster_rule`) and the window check (`stats.window`).
+`/api/run-gmm` also accepts optional `cluster_rule` (`smallest_det` or `closest_to_literature`, with `lit_pm` and `lit_plx`). `half_width_mode: auto` calculates the half width from the file (`distance_lit` is then required). The reply states the rule used (`stats.cluster_rule`), the window, where its half width comes from and the window check (`stats.window`).
+**Saving plots.** Every plot has a download icon in its toolbar, next to zoom and pan. It saves what is on the screen, zoom included, as `<cluster>_<plot>.png`: PNG on white (for papers, usually 2100 to 3700 pixels wide, colours darkened so that they can be seen on white, isochrone in black), PNG on the dark background, or SVG on white.
+
 Everything that needs an isochrone (binaries, dynamics, isochrone fit) requires the "Apply Extinction & Fetch PARSEC" step first.
 
 ### 3.2 Stage 2: extinction (`extinction_isochrone.py`, `ext_law.py`)
@@ -351,7 +365,7 @@ starnest/                       Python package (pyproject.toml); no UI code, eve
   binaries.py, dynamics.py        Binary-aware masses; mass segregation, tidal radius, relaxation time, orbit
   cli.py, report.py               Batch runner; figure export and one-page report
 index.html                      Web page (markup)
-assets/                         css/styles.css; js/app.js (page logic, plots, in-browser fallback engine); js/panels.js (Python-only panels); js/release.js (Gaia DR3 / DR4: release selector, badge, warnings, DR4 cuts, Archive-column aliases for the in-browser engine);
+assets/                         css/styles.css; js/plot-tools.js (spacing of toolbar, title and legend, picture download); js/app.js (page logic, plots, in-browser fallback engine); js/panels.js (Python-only panels); js/release.js (Gaia DR3 / DR4: release selector, badge, warnings, DR4 cuts, Archive-column aliases for the in-browser engine);
                                 js/footer.js (footer, citation modal); js/tailwind-config.js
 images/team/                    Team photos (file name = member name)
 streamlit_app/                  Streamlit Community Cloud entry point, bridge and its requirements
@@ -374,7 +388,8 @@ from starnest import gmm as GMM, kinematics as KIN, imf as IMF
 
 raw   = GMM.load_raw("UPK545.csv")
 clean = GMM.apply_quality_cuts(raw)                                   # section 3.1 cuts
-res   = GMM.run_gmm(clean, distance_lit_pc=341.0, half_width_pc=195.5, optimizer="converged")
+hw    = GMM.auto_half_width(clean, 341.0)["half_width"]                # or type your own half width in pc
+res   = GMM.run_gmm(clean, distance_lit_pc=341.0, half_width_pc=hw, optimizer="converged")
 print(res.k, res.summary["n_members"])                                # chosen K, members
 
 kin = KIN.compute_kinematics(res.members, mode="precision", max_frac=0.05)

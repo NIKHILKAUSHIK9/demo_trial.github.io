@@ -1004,6 +1004,32 @@
       return { n: d.length, median: medianOf(d), rms: Math.sqrt(d.reduce((a, v) => a + v * v, 0) / d.length), frac_near: d.filter(v => v <= near).length / d.length, near };
     }
 
+    // Same rule as gmm.half_width_rule: the window reaches HALF_WIDTH_NSIG sigma of the member parallaxes (sigma = larger of robust scatter and median error).
+    // plx = parallax - zero-point (mas), dLit = typed distance (pc).
+    const HALF_WIDTH_NSIG = 5, HALF_WIDTH_MAX_FRAC = 0.6, HALF_WIDTH_N_NEAR = 200, HALF_WIDTH_PASS1_NSIG = 3, HALF_WIDTH_PASS1_FRAC = 0.25, NOT_COMPACT_RATIO = 3, NOT_COMPACT_PC = 20;
+    const WINDOW_LOSS_WARN = 0.10, WINDOW_CONTROLS = 8, WINDOW_CONTROL_SHIFT = 8;
+    function halfWidthRuleJS(plx, ePlx, dLit, nsig = HALF_WIDTH_NSIG) {
+      const i = plx.map((_, k) => k).filter(k => Number.isFinite(plx[k]) && plx[k] > 0), x = i.map(k => plx[k]), e = i.map(k => ePlx[k]).filter(Number.isFinite);
+      const p0 = medianOf(x), scatter = 1.4826 * medianOf(x.map(v => Math.abs(v - p0))), error = e.length ? medianOf(e) : 0, sigma = Math.max(scatter, error);
+      const depth = 1000 * Math.sqrt(Math.max(0, scatter ** 2 - error ** 2)) / p0 ** 2;       // pc along the line of sight, errors taken out
+      const w = Math.min(nsig * sigma, HALF_WIDTH_MAX_FRAC * p0), near = 1000 / (p0 + w), far = 1000 / (p0 - w);
+      return { half_width: Math.ceil(Math.max(far - dLit, dLit - near) / 10) * 10, nsig, sigma_plx: sigma, scatter_plx: scatter, error_plx: error,
+        uses: scatter > error ? 'scatter' : 'error', median_distance: 1000 / p0, near_pc: near, far_pc: far, n: x.length,
+        depth_pc: depth, compact: !(scatter > NOT_COMPACT_RATIO * error && depth > NOT_COMPACT_PC) };
+    }
+    // Same steps as gmm.auto_half_width. runPass(halfWidth) = one GMM in that window, returns its members.
+    async function autoHalfWidthJS(rows, dLit, zp, runPass) {
+      const p0 = 1000 / dLit, px = rows.map(r => Number(r.Plx) - zp), e = rows.map(r => Number(r.e_Plx));
+      const near = px.map((v, i) => [Math.abs(v - p0), e[i]]).sort((u, v) => u[0] - v[0]).slice(0, HALF_WIDTH_N_NEAR).map(u => u[1]);
+      const start = halfWidthRuleJS(near.map(() => p0), near, dLit, HALF_WIDTH_PASS1_NSIG), field = () => ({ ...start, basis: 'field', pass1_half_width: start.half_width, n_pass1: 0 });
+      start.half_width = Math.max(start.half_width, Math.ceil(HALF_WIDTH_PASS1_FRAC * dLit / 10) * 10);
+      let m = [];
+      try { m = await runPass(start.half_width); } catch (err) { m = []; }      // no usable first pass: keep the starting window, the main run reports the problem
+      if (m.length < 10) return field();
+      const r = halfWidthRuleJS(m.map(r => Number(r.Plx) - zp), m.map(r => Number(r.e_Plx)), dLit);
+      return r.compact ? { ...r, basis: 'members', pass1_half_width: start.half_width, n_pass1: m.length } : field();      // field stars say nothing about the cluster
+    }
+
     // Same check as gmm.window_check (starnest/gmm.py): which share of the stars that match the members in motion and parallax lies outside the window?
     function windowCheckJS(rows, members, dLit, hw, zp) {
       const out = { distance: dLit, half_width: hw, distance_given: true, lost_frac: null, n_like: 0, suggest_distance: null, suggest_half_width: null, message: null };
@@ -1011,18 +1037,37 @@
       const col = (a, k) => a.map(r => Number(r[k])), med = medianOf;
       const sd = (a) => { const m = a.reduce((x, y) => x + y, 0) / a.length; return Math.sqrt(a.reduce((x, y) => x + (y - m) ** 2, 0) / a.length); };
       const F = { ra: col(members, 'pmRA'), de: col(members, 'pmDE'), px: col(members, 'Plx') }, m = { ra: med(F.ra), de: med(F.de), px: med(F.px) }, s = { ra: sd(F.ra), de: sd(F.de), px: sd(F.px) };
-      const like = rows.filter(r => ((r.pmRA - m.ra) ** 2 / (s.ra ** 2 + r.e_pmRA ** 2) + (r.pmDE - m.de) ** 2 / (s.de ** 2 + r.e_pmDE ** 2)) < 11.83
-        && Math.abs(r.Plx - m.px) / Math.sqrt(s.px ** 2 + r.e_Plx ** 2) < 3 && r.Plx - zp > 0);
+      const own = halfWidthRuleJS(F.px.map(v => v - zp), col(members, 'e_Plx'), dLit);
+      if (!own.compact) {
+        out.message = `These ${members.length} stars are not one compact group: their parallaxes scatter ${Math.round(own.scatter_plx / Math.max(own.error_plx, 1e-9))} times more than their errors (about ${Math.round(own.depth_pc)} pc in depth), `
+          + 'so they are probably field stars. Check the distance, or choose the rule "Closest to literature" and give the proper motion and parallax of the cluster.';
+        return out;
+      }
+      const count = (dx, dy) => {
+        const x = rows.filter(r => ((r.pmRA - m.ra - dx) ** 2 / (s.ra ** 2 + r.e_pmRA ** 2) + (r.pmDE - m.de - dy) ** 2 / (s.de ** 2 + r.e_pmDE ** 2)) < 11.83
+          && Math.abs(r.Plx - m.px) / Math.sqrt(s.px ** 2 + r.e_Plx ** 2) < 3 && r.Plx - zp > 0);
+        return [x, x.filter(r => Math.abs(1000 / (r.Plx - zp) - dLit) >= hw).length];
+      };
+      const [like, nOut] = count(0, 0);
       out.n_like = like.length;
       if (like.length < 10) return out;
-      const px = like.map(r => Number(r.Plx) - zp), lost = px.filter(p => Math.abs(1000 / p - dLit) >= hw).length / px.length;
-      out.lost_frac = lost;
-      if (lost < 0.10) return out;
-      const p0 = med(px), w3 = 3 * Math.max(1.4826 * med(px.map(p => Math.abs(p - p0))), med(col(like, 'e_Plx'))), d0 = 1000 / p0;
-      out.suggest_distance = Math.round(d0);
-      out.suggest_half_width = Math.ceil(Math.max(p0 > w3 ? 1000 / (p0 - w3) - d0 : d0, d0 - 1000 / (p0 + w3)) / 10) * 10;
-      out.message = `About ${Math.round(100 * lost)} % of the stars that share the motion and parallax of these members lie outside your window (${dLit} \u00B1 ${hw} pc). `
-        + `These stars centre on ${Math.round(d0)} pc. Check the distance of this cluster; ${Math.round(d0)} \u00B1 ${out.suggest_half_width} pc would hold them.`;
+      const sx = WINDOW_CONTROL_SHIFT * Math.hypot(s.ra, med(col(members, 'e_pmRA'))), sy = WINDOW_CONTROL_SHIFT * Math.hypot(s.de, med(col(members, 'e_pmDE')));
+      let fAll = 0, fOut = 0;                                // chance matches: field stars that pass the same test next to the cluster in proper motion
+      for (let k = 0; k < WINDOW_CONTROLS; k++) { const t = 2 * Math.PI * k / WINDOW_CONTROLS, c = count(sx * Math.cos(t), sy * Math.sin(t)); fAll += c[0].length / WINDOW_CONTROLS; fOut += c[1] / WINDOW_CONTROLS; }
+      const lost = Math.min(1, Math.max(0, nOut - fOut) / Math.max(1, like.length - fAll));
+      out.lost_frac = lost; out.n_field = fAll;
+      const x = col(like, 'Plx').map(v => v - zp), e = col(like, 'e_Plx'), p0 = med(x);
+      let r = halfWidthRuleJS(x.map(() => p0), e, 1000 / p0);
+      for (let t = 0; t < 5; t++) {                          // leave out chance matches far from the cluster before measuring its distance and spread
+        const k = x.map((_, i) => i).filter(i => Math.abs(x[i] - 1000 / r.median_distance) < HALF_WIDTH_NSIG * r.sigma_plx), y = k.map(i => x[i]);
+        r = halfWidthRuleJS(y, k.map(i => e[i]), 1000 / med(y));
+      }
+      const d0 = Math.round(r.median_distance);
+      if (lost >= WINDOW_LOSS_WARN) out.message = `About ${Math.round(100 * lost)} % of the stars that share the motion and parallax of these members lie outside your window (${dLit} \u00B1 ${hw} pc). `
+        + `These stars centre on ${d0} pc. Check the distance of this cluster; ${d0} \u00B1 ${r.half_width} pc would hold them.`;
+      else if (Math.abs(dLit - r.median_distance) > r.half_width) out.message = `The stars found centre on ${d0} pc (${Math.round(r.near_pc)} to ${Math.round(r.far_pc)} pc), but you typed ${dLit} pc. `
+        + `Check the distance, or whether this is the cluster you want; ${d0} \u00B1 ${r.half_width} pc would hold these stars.`;
+      if (out.message) { out.suggest_distance = d0; out.suggest_half_width = r.half_width; }
       return out;
     }
 
@@ -1048,7 +1093,7 @@
         const gofalMax = params.gofal_max !== undefined ? params.gofal_max : 3.0;
         const nperMin = params.nper_min !== undefined ? params.nper_min : 10.0;
         const distanceLit = params.distance_lit !== undefined ? params.distance_lit : 341.0;
-        const halfWidth = params.half_width !== undefined ? params.half_width : 195.5;
+        let halfWidth = params.half_width !== undefined ? params.half_width : 195.5, autoHW = null;
         const cutoff = params.cutoff !== undefined ? params.cutoff : 0.5;
         const plxZp = params.plx_zp !== undefined ? params.plx_zp : 0.0;
         const kParam = params.k;
@@ -1080,6 +1125,14 @@
           return copy;
         });
 
+        if (params.half_width_mode === 'auto') {
+          autoHW = await autoHalfWidthJS(plxPositive, distanceLit, plxZp, async (hw) => {
+            const body = JSON.stringify({ ...params, half_width_mode: 'value', half_width: hw });
+            await localBackendEngine('/run-gmm', { body });
+            return localStore.cache[`gmm_${body}|v${localStore.ver[params.filename] || 0}`].members;
+          });
+          halfWidth = autoHW.half_width;
+        }
         const workingData = plxPositive.filter(r => Math.abs(r.distance_pc - distanceLit) < halfWidth);
         const validFeatRows = workingData.filter(r =>
           Number.isFinite(Number(r.pmRA)) &&
@@ -1090,7 +1143,8 @@
         const kLo = kParam ? Number(kParam) : 2;
         const kHi = kParam ? Number(kParam) : 6;
         if (validFeatRows.length < 10 * kHi) {
-          throw new Error(`Only ${validFeatRows.length} stars in distance window; need >= ${10 * kHi}. Check distance / half-width / quality cuts.`);
+          const ds = plxPositive.map(r => r.distance_pc).sort((a, b) => a - b), at = (f) => Math.round(ds[Math.min(ds.length - 1, Math.floor(f * ds.length))]);
+          throw new Error(`Only ${validFeatRows.length} stars in distance window (${distanceLit} \u00B1 ${halfWidth} pc); need >= ${10 * kHi}. Check distance / half-width / quality cuts.${ds.length ? ` Most stars of this file lie between ${at(0.05)} and ${at(0.95)} pc.` : ''}`);
         }
 
         const calcMedian = arr => {
@@ -1232,7 +1286,7 @@
             mss_metric: Number(mssMetric.toFixed(4)),
             median_plx: Number.isFinite(medMemPlx) ? Number(medMemPlx.toFixed(4)) : 0,
             distance_from_members_pc: Number(distFromMemPc.toFixed(1)),
-            window: windowCheckJS(plxPositive, members, distanceLit, halfWidth, plxZp)
+            window: { ...windowCheckJS(plxPositive, members, distanceLit, halfWidth, plxZp), half_width_source: autoHW ? 'calculated' : 'typed', auto: autoHW }
           },
           classification_counts: counts
         };
@@ -1940,7 +1994,7 @@
         zerolinecolor: 'rgba(255,255,255,0.08)',
         linecolor: 'rgba(255,255,255,0.08)'
       },
-      margin: { l: 55, r: 25, t: 40, b: 50 },
+      margin: { l: 55, r: 25, t: 40, b: 58 },
       hoverlabel: {
         bgcolor: 'rgba(10, 14, 26, 0.95)',
         bordercolor: 'rgba(0, 212, 255, 0.3)',
@@ -1951,7 +2005,8 @@
     const PLOTLY_CONFIG = {
       responsive: true,
       displayModeBar: true,
-      modeBarButtonsToRemove: ['sendDataToCloud', 'autoScale2d'],
+      modeBarButtonsToRemove: ['sendDataToCloud', 'autoScale2d', 'toImage'],      // toImage (camera) saved light text without a background: unreadable on white
+      modeBarButtonsToAdd: [StarnestPlot.downloadButton],                          // plot-tools.js
       displaylogo: false
     };
 
@@ -2063,31 +2118,31 @@
 
     function initMembershipPlots() {
       const emptyTrace = [{ x: [], y: [], type: 'scatter', mode: 'markers' }];
-      Plotly.newPlot('plot-ra-dec', emptyTrace, getPlotlyLayout({
+      StarnestPlot.draw('plot-ra-dec', emptyTrace, getPlotlyLayout({
         title: { text: 'Spatial Distribution (RA vs Dec)', font: { size: 13, color: '#9ca3af' } },
         xaxis: { ...getPlotlyLayout().xaxis, title: 'RA (deg)', autorange: 'reversed' },
         yaxis: { ...getPlotlyLayout().yaxis, title: 'DEC (deg)' }
       }), PLOTLY_CONFIG);
 
-      Plotly.newPlot('plot-vpd', emptyTrace, getPlotlyLayout({
+      StarnestPlot.draw('plot-vpd', emptyTrace, getPlotlyLayout({
         title: { text: 'PMRA vs PMDEC', font: { size: 13, color: '#9ca3af' } },
         xaxis: { ...getPlotlyLayout().xaxis, title: 'pmRA (mas/yr)' },
         yaxis: { ...getPlotlyLayout().yaxis, title: 'pmDE (mas/yr)' }
       }), PLOTLY_CONFIG);
 
-      Plotly.newPlot('plot-gmm-plx', emptyTrace, getPlotlyLayout({
+      StarnestPlot.draw('plot-gmm-plx', emptyTrace, getPlotlyLayout({
         title: { text: 'Parallax Distribution', font: { size: 12, color: '#9ca3af' } },
         xaxis: { ...getPlotlyLayout().xaxis, title: 'Parallax (mas)' },
         yaxis: { ...getPlotlyLayout().yaxis, title: 'Probability density' }
       }), PLOTLY_CONFIG);
 
-      Plotly.newPlot('plot-gmm-cmd-mem', emptyTrace, getPlotlyLayout({
+      StarnestPlot.draw('plot-gmm-cmd-mem', emptyTrace, getPlotlyLayout({
         title: { text: 'Member CMD', font: { size: 12, color: '#9ca3af' } },
         xaxis: { ...getPlotlyLayout().xaxis, title: 'BP - RP (mag)' },
         yaxis: { ...getPlotlyLayout().yaxis, title: 'G (mag)', autorange: 'reversed' }
       }), PLOTLY_CONFIG);
 
-      Plotly.newPlot('plot-gmm-cmd-nonmem', emptyTrace, getPlotlyLayout({
+      StarnestPlot.draw('plot-gmm-cmd-nonmem', emptyTrace, getPlotlyLayout({
         title: { text: 'Non-member CMD', font: { size: 12, color: '#9ca3af' } },
         xaxis: { ...getPlotlyLayout().xaxis, title: 'BP - RP (mag)' },
         yaxis: { ...getPlotlyLayout().yaxis, title: 'G (mag)', autorange: 'reversed' }
@@ -2095,20 +2150,21 @@
     }
 
     // The distance has no default: another cluster's value gives a wrong member list that looks fine. Returns null (and says why) when it is missing.
+    // An empty half width is allowed: it is then calculated from the file (gmm.auto_half_width).
     function readDistanceWindow() {
-      const need = [['input-distance', 'Type the distance of this cluster in pc (box "Dist Lit"): StarNest only searches the stars inside distance \u00B1 half width.'],
-                    ['input-half-width', 'Type a half width in pc (larger than 0).']];
+      const need = [['input-distance', false, 'Type the distance of this cluster in pc (box "Dist Lit"): StarNest only searches the stars inside distance \u00B1 half width.'],
+                    ['input-half-width', true, 'Type a half width in pc (larger than 0), or empty the box to have it calculated.']];
       const out = [];
-      for (const [id, msg] of need) {
-        const el = document.getElementById(id), v = parseFloat(el.value), ok = Number.isFinite(v) && v > 0;
+      for (const [id, mayBeEmpty, msg] of need) {
+        const el = document.getElementById(id), empty = el.value.trim() === '' && !el.validity.badInput, v = parseFloat(el.value), ok = (mayBeEmpty && empty) || (Number.isFinite(v) && v > 0);
         el.classList.toggle('input-missing', !ok); el.setAttribute('aria-invalid', String(!ok));
         if (!ok) {
           showModuleError('gmm-error-box', 'gmm-error-text', msg); showToast(msg, 'warning'); el.focus();
           return null;
         }
-        out.push(v);
+        out.push(empty ? null : v);
       }
-      return { distance_lit: out[0], half_width: out[1] };
+      return out[1] === null ? { distance_lit: out[0], half_width_mode: 'auto' } : { distance_lit: out[0], half_width: out[1] };
     }
 
     // Everything on the Membership page that shows a finished run (used after Run GMM and after a page refresh)
@@ -2264,7 +2320,7 @@
         });
       }
 
-      Plotly.react('plot-ra-dec', raDecTraces, getPlotlyLayout({
+      StarnestPlot.draw('plot-ra-dec', raDecTraces, getPlotlyLayout({
         title: { text: 'Spatial Distribution (RA vs Dec)', font: { size: 13, color: '#e5e7eb' } },
         xaxis: { ...getPlotlyLayout().xaxis, title: 'RA (deg)', autorange: 'reversed' },
         yaxis: { ...getPlotlyLayout().yaxis, title: 'DEC (deg)', scaleanchor: 'x', scaleratio: 1 / Math.max(0.1, Math.cos(((data.ra_dec.members.dec.length ? medianOf(data.ra_dec.members.dec) : 0) * Math.PI) / 180)) },
@@ -2295,7 +2351,7 @@
         }
       ];
 
-      Plotly.react('plot-vpd', vpdTraces, getPlotlyLayout({
+      StarnestPlot.draw('plot-vpd', vpdTraces, getPlotlyLayout({
         title: { text: 'Proper Motion Distribution: pmRA vs pmDE', font: { size: 14, color: '#e5e7eb' } },
         xaxis: { ...getPlotlyLayout().xaxis, title: 'pmRA (mas/yr)' },
         yaxis: { ...getPlotlyLayout().yaxis, title: 'pmDE (mas/yr)' },
@@ -2306,7 +2362,7 @@
         const allPlx = data.plx_Cmd.field_plx.concat(data.plx_Cmd.members_plx).filter(Number.isFinite);
         const [pxLo, pxHi] = allPlx.length ? minMax(allPlx) : [0, 1];
         const sharedBins = { start: pxLo, end: pxHi, size: (pxHi - pxLo) / 40 || 0.05 };   // same bins for both histograms
-        Plotly.react('plot-gmm-plx', [
+        StarnestPlot.draw('plot-gmm-plx', [
           {
             x: data.plx_Cmd.field_plx,
             type: 'histogram',
@@ -2333,7 +2389,7 @@
           legend: { font: { color: '#d1d5db', size: 10 }, bgcolor: 'rgba(0,0,0,0)' }
         }), PLOTLY_CONFIG);
 
-        Plotly.react('plot-gmm-cmd-mem', [{
+        StarnestPlot.draw('plot-gmm-cmd-mem', [{
           x: data.plx_Cmd.members_color,
           y: data.plx_Cmd.members_gmag,
           mode: 'markers',
@@ -2346,7 +2402,7 @@
           yaxis: { ...getPlotlyLayout().yaxis, title: 'G (mag)', autorange: 'reversed' }
         }), PLOTLY_CONFIG);
 
-        Plotly.react('plot-gmm-cmd-nonmem', [{
+        StarnestPlot.draw('plot-gmm-cmd-nonmem', [{
           x: data.plx_Cmd.field_color,
           y: data.plx_Cmd.field_gmag,
           mode: 'markers',
@@ -2370,6 +2426,15 @@
         : 'the component with the smallest det(\u03A3) (tightest blob)';
       if (bt) bt.textContent = `K=${stats.k} ${fixedK ? '(set by you)' : 'by BIC'} \u00B7 cluster = ${lit ? 'closest to literature' : 'smallest det(\u03A3)'}`;
       if (badge) badge.classList.remove('hidden');
+    }
+
+    // Which window was searched, and where its half width comes from (one line under the numbers of the run)
+    function renderWindowUsed(stats) {
+      const el = document.getElementById('gmm-window-used'), w = (stats && stats.window) || {}, a = w.auto;
+      if (!el || !Number.isFinite(w.half_width)) return;
+      const hw = Math.round(w.half_width * 10) / 10, name = a && a.uses === 'scatter' ? 'scatter of the parallaxes' : 'median parallax error';
+      el.textContent = `Window searched: ${Math.round(w.distance * 10) / 10} \u00B1 ${hw} pc. ` + (a ? (`Half width calculated: ${a.nsig} \u00D7 ${a.sigma_plx.toFixed(3)} mas (${name} of `
+        + (a.basis === 'members' ? `${a.n_pass1} stars found in a first pass` : 'the stars at this distance; the first pass found no usable cluster') + ').') : 'Half width typed by you.');
     }
 
     function renderWindowWarning(stats) {
@@ -2416,6 +2481,7 @@
         mssEl.textContent = stats.mss_metric !== undefined ? stats.mss_metric.toFixed(3) : '-';
       }
       renderGMMComponents(stats);
+      renderWindowUsed(stats);
       renderWindowWarning(stats);
       const distEl = document.getElementById('stat-mem-dist');
       if (distEl) {
@@ -2476,7 +2542,7 @@
     }
 
     function initCMDPlot() {
-      Plotly.newPlot('plot-cmd-iso', [{ x: [], y: [], type: 'scatter', mode: 'markers' }], getPlotlyLayout({
+      StarnestPlot.draw('plot-cmd-iso', [{ x: [], y: [], type: 'scatter', mode: 'markers' }], getPlotlyLayout({
         title: { text: 'Color-Magnitude Diagram (CMD)', font: { size: 13, color: '#9ca3af' } },
         xaxis: { ...getPlotlyLayout().xaxis, title: '(BP - RP)₀ (mag)' },
         yaxis: { ...getPlotlyLayout().yaxis, title: 'M_G (mag)', autorange: 'reversed' }
@@ -2603,7 +2669,7 @@
         });
       }
 
-      Plotly.react('plot-cmd-iso', cmdTraces, getPlotlyLayout({
+      StarnestPlot.draw('plot-cmd-iso', cmdTraces, getPlotlyLayout({
         title: { text: isoSrc === 'parsec' ? `${space === 'reddened' ? 'Observed' : 'De-reddened'} CMD & PARSEC Isochrone (logAge = ${params.age}, [M/H] = ${params.metallicity})` : (space === 'reddened' ? 'Observed CMD' : 'De-reddened CMD'), font: { size: 13, color: '#e5e7eb' } },
         xaxis: { ...getPlotlyLayout().xaxis, title: space === 'reddened' ? '(G_BP - G_RP) observed (mag)' : '(G_BP - G_RP)₀ (mag)' },
         yaxis: { ...getPlotlyLayout().yaxis, title: space === 'reddened' ? 'M_G = G - DM (mag, not de-reddened)' : 'M_G (mag)', autorange: 'reversed' },
@@ -2842,7 +2908,7 @@
     }
 
     function initKinematicPlots() {
-      Plotly.newPlot('plot-3d', [{ x: [], y: [], z: [], type: 'scatter3d', mode: 'markers' }], {
+      StarnestPlot.draw('plot-3d', [{ x: [], y: [], z: [], type: 'scatter3d', mode: 'markers' }], {
         ...getPlotlyLayout(),
         scene: {
           xaxis: { title: 'X (pc)', gridcolor: 'rgba(255,255,255,0.05)', color: '#9ca3af' },
@@ -2853,7 +2919,7 @@
         title: { text: '3D Spatial Distribution', font: { size: 13, color: '#9ca3af' } }
       }, PLOTLY_CONFIG);
 
-      Plotly.newPlot('plot-2d-quiver', [{ x: [], y: [], type: 'scatter', mode: 'markers' }], getPlotlyLayout({
+      StarnestPlot.draw('plot-2d-quiver', [{ x: [], y: [], type: 'scatter', mode: 'markers' }], getPlotlyLayout({
         title: { text: '2D Vector Kinematics', font: { size: 13, color: '#9ca3af' } },
         xaxis: { ...getPlotlyLayout().xaxis, title: 'RA (deg)', autorange: 'reversed' },
         yaxis: { ...getPlotlyLayout().yaxis, title: 'Dec (deg)' }
@@ -2934,7 +3000,7 @@
             (needle && hasExp && !errLimited ? ` <span class="text-yellow-400">&mdash; elongation exceeds the parallax-error budget: real depth structure, a second population or field contamination. Check membership.</span>` : '') +
             (m3.note ? ` <span class="text-yellow-400">${escapeHTML(m3.note)}</span>` : '');
         }
-        Plotly.react('plot-3d', traces3D, {
+        StarnestPlot.draw('plot-3d', traces3D, {
           ...getPlotlyLayout(),
           scene: {
             aspectmode: 'data',
@@ -3023,7 +3089,7 @@
           });
         }
 
-        Plotly.react('plot-2d-quiver', quiverTraces, getPlotlyLayout({
+        StarnestPlot.draw('plot-2d-quiver', quiverTraces, getPlotlyLayout({
           title: { text: `2D Vector Kinematics: ${clusterLabel}`, font: { size: 13, color: '#e5e7eb' } },
           xaxis: { ...getPlotlyLayout().xaxis, title: 'RA (deg)', autorange: 'reversed' },
           yaxis: { ...getPlotlyLayout().yaxis, title: 'Dec (deg)', scaleanchor: 'x', scaleratio: 1 / (window._cosMid || 1) },
@@ -3039,13 +3105,13 @@
     }
 
     function initIMFPlots() {
-      Plotly.newPlot('plot-completeness', [{ x: [], y: [], type: 'scatter' }], getPlotlyLayout({
+      StarnestPlot.draw('plot-completeness', [{ x: [], y: [], type: 'scatter' }], getPlotlyLayout({
         title: { text: 'Completeness', font: { size: 13, color: '#9ca3af' } },
         xaxis: { ...getPlotlyLayout().xaxis, title: 'G magnitude' },
         yaxis: { ...getPlotlyLayout().yaxis, title: 'Completeness Fraction' }
       }), PLOTLY_CONFIG);
 
-      Plotly.newPlot('plot-imf', [{ x: [], y: [], type: 'scatter' }], getPlotlyLayout({
+      StarnestPlot.draw('plot-imf', [{ x: [], y: [], type: 'scatter' }], getPlotlyLayout({
         title: { text: 'Initial Mass Function', font: { size: 13, color: '#9ca3af' } },
         xaxis: { ...getPlotlyLayout().xaxis, title: 'log₁₀(M/M☉)' },
         yaxis: { ...getPlotlyLayout().yaxis, title: 'log₁₀(dN/dlog M)' }
@@ -3133,7 +3199,7 @@
           }
         }
 
-        Plotly.react('plot-completeness', [
+        StarnestPlot.draw('plot-completeness', [
           {
             x: data.completeness.mag,
             y: data.completeness.fraction,
@@ -3148,7 +3214,7 @@
             y: data.completeness.assumed ? [0.5, 0.5] : [data.completeness.frac, data.completeness.frac],
             mode: 'lines',
             type: 'scatter',
-            name: data.completeness.assumed ? '50% Completeness Limit' : `Completeness threshold (${data.completeness.frac})`,
+            name: data.completeness.assumed ? '50% Completeness Limit' : `Completeness threshold (${Number(data.completeness.frac).toFixed(2)})`,
             line: { color: '#fbbf24', width: 1.5, dash: 'dash' }
           }
         ], getPlotlyLayout({
@@ -3204,7 +3270,7 @@
             mode: 'markers',
             type: 'scatter',
             name: 'incomplete (not fitted)',
-            marker: { color: 'rgba(0,0,0,0)', size: 7.5, symbol: 'circle-open', line: { color: '#9ca3af', width: 1.8 } }
+            marker: { color: '#9ca3af', size: 7.5, symbol: 'circle-open', line: { width: 1.8 } }
           });
         }
 
@@ -3265,7 +3331,7 @@
           line: { color: '#9ca3af', width: 1.3, dash: 'dot' }
         });
 
-        Plotly.react('plot-imf', imfTraces, getPlotlyLayout({
+        StarnestPlot.draw('plot-imf', imfTraces, getPlotlyLayout({
           uirevision: 'imf',                     // keep the user's zoom while sliders redraw
           title: { text: `${mfKind} — model comparison`, font: { size: 13, color: '#e5e7eb' } },
           xaxis: { ...getPlotlyLayout().xaxis, title: 'log₁₀(M / M☉)' },
@@ -3292,7 +3358,7 @@
         if (!(opts && opts.silent)) showToast(err.message || 'IMF computation error', 'error');
         // never leave a stale slope/fit on screen when the current settings are invalid
         document.getElementById('imf-slope-display').classList.add('hidden');
-        Plotly.react('plot-imf', [], getPlotlyLayout({
+        StarnestPlot.draw('plot-imf', [], getPlotlyLayout({
           uirevision: 'imf',
           xaxis: { ...getPlotlyLayout().xaxis, title: 'log₁₀(M / M☉)' },
           yaxis: { ...getPlotlyLayout().yaxis, title: 'log₁₀(dN / dlog M)' },
@@ -3301,7 +3367,28 @@
       }
     }
 
+    // Help texts behind the "?" signs: one bubble, fixed to the window and kept inside it (mouse, keyboard and touch)
+    function initHelpBubble() {
+      const tip = document.createElement('div'); tip.id = 'help-bubble'; tip.setAttribute('role', 'tooltip'); document.body.appendChild(tip);
+      let on = null;
+      const hide = () => { on = null; tip.classList.remove('on'); };
+      const show = (el) => {
+        tip.textContent = el.dataset.tooltip || ''; tip.style.left = tip.style.top = '0px';
+        const r = el.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight, W = document.documentElement.clientWidth;
+        tip.style.left = Math.max(8, Math.min(r.left + r.width / 2 - w / 2, W - w - 8)) + 'px';
+        tip.style.top = (r.top - h - 8 > 8 ? r.top - h - 8 : r.bottom + 8) + 'px';
+        tip.classList.add('on'); on = el;
+      };
+      document.querySelectorAll('.tooltip-trigger').forEach(el => {
+        el.tabIndex = 0; el.setAttribute('role', 'note'); el.setAttribute('aria-label', el.dataset.tooltip || '');
+        el.addEventListener('mouseenter', () => show(el)); el.addEventListener('focus', () => show(el));
+        el.addEventListener('mouseleave', hide); el.addEventListener('blur', hide);
+      });
+      window.addEventListener('scroll', () => { if (on) { if (on.matches(':hover') || on === document.activeElement) show(on); else hide(); } }, true);
+    }
+
     document.addEventListener('DOMContentLoaded', () => {
+      initHelpBubble();
       initWorkflowTiles();
       loadTeamPhotos();
       const fontPromise = document.fonts ? document.fonts.ready : Promise.resolve();
@@ -3398,7 +3485,7 @@
           window.gmmFilteredFileName = null;                         // members of the previous file are stale now
           localStore.latestMembers = []; localStore.analysis = null;
           if (window._windowFile && window._windowFile !== file.name) {   // the typed distance belongs to the cluster before: ask for the new one
-            ['input-distance', 'rule-pmra', 'rule-pmde', 'rule-plx'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+            ['input-distance', 'input-half-width', 'rule-pmra', 'rule-pmde', 'rule-plx'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
             window._windowFile = null;
             showToast('New file: type the distance of this cluster (the previous one was cleared).', 'info');
           }

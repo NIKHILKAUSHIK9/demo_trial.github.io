@@ -48,6 +48,7 @@ class RunGmmReq(_Req):
     nper_min: Optional[float] = Field(None, ge=0)
     distance_lit: Optional[float] = Field(None, gt=0)
     half_width: Optional[float] = Field(None, gt=0)
+    half_width_mode: Optional[Literal['value', 'auto']] = None     # 'auto' = calculate it from the file (gmm.auto_half_width); half_width is then ignored
     cutoff: Optional[float] = Field(None, gt=0, lt=1)
     k: Optional[int] = Field(None, ge=2, le=12)
     plx_zp: Optional[float] = Field(None, ge=-1, le=1)

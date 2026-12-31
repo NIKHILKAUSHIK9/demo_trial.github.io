@@ -73,7 +73,7 @@
   const optNum = (id) => { const v = parseFloat($(id).value); return Number.isFinite(v) ? v : undefined; };
   const needFile = (task) => { const f = getTaskFilename(task); if (!f) showToast('Run the GMM first (or upload a custom filtered CSV).', 'warning'); return f; };
   const needStage2 = () => { if (!(window._lastCmdMeta && window._lastCmdMeta.workflow && window._lastCmdMeta.workflow.parsec && window._lastCmdMeta.workflow.parsec.state === 'done')) { showToast('Press "Apply Extinction & Fetch PARSEC" on the Isochrone page first.', 'warning'); return false; } return true; };
-  const plot = (div, traces, layout) => Plotly.newPlot(div, traces, getPlotlyLayout({ height: CFG.PLOT_HEIGHT, ...layout }), PLOTLY_CONFIG);
+  const plot = (div, traces, layout) => StarnestPlot.draw(div, traces, getPlotlyLayout({ height: CFG.PLOT_HEIGHT, ...layout }), PLOTLY_CONFIG);
 
   async function refreshNotices() {
     const alive = await probeBackend();
@@ -110,7 +110,7 @@
         table([{ h: 'row', f: (x) => x._row }, { h: 'PMemb', f: (x) => num(x.PMemb, 3) }, { h: 'mean', f: (x) => num(x.PMemb_mean, 3) }, { h: '&sigma;', f: (x) => num(x.PMemb_std, 3) },
                { h: 'frac. member', f: (x) => num(x.PMemb_frac_member, 2) }, { h: 'HDBSCAN', f: (x) => (x.HDBSCAN_in_cluster ? 'yes' : 'no') }], worst.map((x, i) => ({ ...x, _row: rows.indexOf(x) })));
       plot('rel-plot', [{ x: rows.map((x) => x.PMemb), y: rows.map((x) => x.PMemb_std), mode: 'markers', type: 'scatter', marker: { size: 5, color: rows.map((x) => (x.HDBSCAN_in_cluster ? '#00d4ff' : '#6b7280')), opacity: 0.8 }, text: rows.map((x) => `frac member ${num(x.PMemb_frac_member, 2)}`), hoverinfo: 'x+y+text' }],
-        { title: { text: 'PMemb scatter vs PMemb (cyan = also in HDBSCAN cluster)', font: { size: 12, color: '#9ca3af' } }, xaxis: { ...getPlotlyLayout().xaxis, title: 'PMemb' }, yaxis: { ...getPlotlyLayout().yaxis, title: '&sigma;(PMemb) over draws' }, shapes: [{ type: 'line', x0: cut, x1: cut, y0: 0, y1: 1, yref: 'paper', line: { color: '#f59e0b', dash: 'dot' } }] });
+        { title: { text: 'PMemb scatter vs PMemb (cyan = also in HDBSCAN cluster)', font: { size: 12, color: '#9ca3af' } }, xaxis: { ...getPlotlyLayout().xaxis, title: 'PMemb' }, yaxis: { ...getPlotlyLayout().yaxis, title: 'σ(PMemb) over draws' }, shapes: [{ type: 'line', x0: cut, x1: cut, y0: 0, y1: 1, yref: 'paper', line: { color: '#f59e0b', dash: 'dot' } }] });
     });
   }
 
@@ -259,9 +259,9 @@
                tile('Age / t<sub>relax</sub>', rel && rel.age_over_trelax != null ? num(rel.age_over_trelax, 2) : '—', rel && rel.age_over_trelax > 1 ? 'dynamically evolved' : 'not yet relaxed')]) +
         `<div id="dyn-msr"></div>${r.orbit ? `<div class="text-[11px] text-gray-300">Orbit check: elongation ${num(r.orbit.elongation, 2)}, angle to orbit ${num(r.orbit.angle_deg, 1)}&deg; &rarr; <b>${r.orbit.tail_like ? 'tail-like' : 'no tail signature'}</b>.</div><div id="dyn-orbit-plot"></div>` : ''}`;
       if (msr.length) plot('dyn-msr', [{ x: msr.map((x) => x.N), y: msr.map((x) => x.Lambda), mode: 'lines+markers', type: 'scatter', line: { color: '#00d4ff' }, error_y: { type: 'data', symmetric: false, array: msr.map((x) => x.Lambda_hi - x.Lambda), arrayminus: msr.map((x) => x.Lambda - x.Lambda_lo), color: '#00d4ff' } }],
-        { title: { text: 'Mass segregation ratio vs N of heaviest stars', font: { size: 12, color: '#9ca3af' } }, xaxis: { ...getPlotlyLayout().xaxis, title: 'N heaviest stars', type: 'log' }, yaxis: { ...getPlotlyLayout().yaxis, title: '&Lambda;<sub>MSR</sub>' }, shapes: [{ type: 'line', x0: 0, x1: 1, xref: 'paper', y0: 1, y1: 1, line: { color: '#f59e0b', dash: 'dot' } }] });
+        { title: { text: 'Mass segregation ratio vs N of heaviest stars', font: { size: 12, color: '#9ca3af' } }, xaxis: { ...getPlotlyLayout().xaxis, title: 'N heaviest stars', type: 'log' }, yaxis: { ...getPlotlyLayout().yaxis, title: 'Λ<sub>MSR</sub>' }, shapes: [{ type: 'line', x0: 0, x1: 1, xref: 'paper', y0: 1, y1: 1, line: { color: '#f59e0b', dash: 'dot' } }] });
       if (r.orbit && r.orbit.orbit_path_pc) plot('dyn-orbit-plot', [{ x: r.orbit.orbit_path_pc.map((p) => p[0]), y: r.orbit.orbit_path_pc.map((p) => p[1]), mode: 'lines', type: 'scatter', name: 'orbit', line: { color: '#a78bfa' } }, { x: [0], y: [0], mode: 'markers', name: 'Sun', marker: { color: '#f59e0b', size: 9 } }],
-        { title: { text: `Orbit &plusmn;50 Myr, heliocentric X-Y (pc)`, font: { size: 12, color: '#9ca3af' } }, xaxis: { ...getPlotlyLayout().xaxis, title: 'X (pc)' }, yaxis: { ...getPlotlyLayout().yaxis, title: 'Y (pc)', scaleanchor: 'x' } });
+        { title: { text: 'Orbit ±50 Myr, heliocentric X-Y (pc)', font: { size: 12, color: '#9ca3af' } }, xaxis: { ...getPlotlyLayout().xaxis, title: 'X (pc)' }, yaxis: { ...getPlotlyLayout().yaxis, title: 'Y (pc)', scaleanchor: 'x' } });
     });
   }
 

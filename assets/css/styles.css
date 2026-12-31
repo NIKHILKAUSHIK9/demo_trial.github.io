@@ -26,7 +26,7 @@ body {
 .page-section:not(.is-active):not(.is-entering) { height: 0; padding: 0 !important; overflow: hidden; }   /* no phantom scroll height; width kept so plots size correctly */
 @media (min-width: 1024px) {
   .side-sticky { position: sticky; top: 5.5rem; align-self: flex-start; }  /* 4rem navbar + 1.5rem gap */
-  .side-scroll { max-height: calc(100vh - 7rem); overflow-y: auto; overscroll-behavior: contain; }
+  .side-scroll { max-height: calc(100vh - 7rem); overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }   /* up and down only */
 }
 
 
@@ -94,12 +94,10 @@ input[type=range]::-webkit-slider-thumb:hover {
   align-items: center;
   cursor: help;
 }
-.tooltip-trigger::after {
-  content: attr(data-tooltip);
-  position: absolute;
-  bottom: calc(100% + 8px);
-  left: 50%;
-  transform: translateX(-50%) translateY(4px);
+/* One help bubble for the whole page (app.js initHelpBubble). It is fixed to the window: a bubble inside a control panel made the panel wider than
+   its box (sideways scroll bar) and was cut at its edge. */
+#help-bubble {
+  position: fixed;
   background: rgba(10, 14, 26, 0.96);
   border: 1px solid rgba(0, 212, 255, 0.25);
   color: #d1d5db;
@@ -107,23 +105,17 @@ input[type=range]::-webkit-slider-thumb:hover {
   line-height: 1.4;
   padding: 8px 12px;
   border-radius: 8px;
-  white-space: normal;
   width: max-content;
-  max-width: 240px;
+  max-width: min(260px, calc(100vw - 16px));
   pointer-events: none;
   opacity: 0;
   visibility: hidden;
-  transition: opacity 0.2s ease, transform 0.2s ease, visibility 0.2s;
+  transition: opacity 0.2s ease, visibility 0.2s;
   z-index: 1000;
   backdrop-filter: blur(12px);
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
-  font-weight: 400;
 }
-.tooltip-trigger:hover::after {
-  opacity: 1;
-  visibility: visible;
-  transform: translateX(-50%) translateY(0);
-}
+#help-bubble.on { opacity: 1; visibility: visible; }
 
 #toast-container > div { pointer-events: auto; }
 .toast {
@@ -148,9 +140,19 @@ input[type=range]::-webkit-slider-thumb:hover {
 }
 
 .js-plotly-plot .plotly .modebar { background: transparent !important; }
-.js-plotly-plot .plotly .modebar-btn { color: rgba(255, 255, 255, 0.35) !important; }
-.js-plotly-plot .plotly .modebar-btn:hover,
-.js-plotly-plot .plotly .modebar-btn.active { color: #00d4ff !important; }
+/* The CSS reset turns every svg into a block, which stacked the icons in a column over the legend: keep them in one row. */
+.js-plotly-plot .plotly .modebar-btn svg { display: inline-block; vertical-align: baseline; }
+.js-plotly-plot .plotly .modebar-group { background: transparent !important; }
+
+/* Download menu of a plot (plot-tools.js) */
+.plot-dl-menu {
+  position: fixed; z-index: 1000; min-width: 210px; padding: 6px; border-radius: 10px;
+  background: #111629; border: 1px solid rgba(0, 212, 255, 0.35); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+}
+.plot-dl-menu button { display: block; width: 100%; text-align: left; padding: 7px 10px; border-radius: 7px; font-size: 12px; color: #ffffff; }
+.plot-dl-menu button b { display: block; font-weight: 600; }
+.plot-dl-menu button span { font-size: 11px; color: #9ca3af; }
+.plot-dl-menu button:hover, .plot-dl-menu button:focus-visible { background: rgba(0, 212, 255, 0.15); outline: none; }
 
 /* ---- Team tiles: smooth hover (photo zoom + glowing animated border + slight enlargement) ---- */
 @property --sn-angle { syntax: '<angle>'; initial-value: 0deg; inherits: false; }

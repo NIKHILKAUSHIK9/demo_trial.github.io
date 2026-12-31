@@ -177,7 +177,7 @@ def _proxies():
     return {'http': NET_PROXY_URL, 'https': NET_PROXY_URL} if NET_PROXY_URL else None
 
 
-def _retry(fn, n, wait, what, fatal=(CMDRequestError, NetworkNotAllowed)):
+def _retry(fn, n, wait, what, fatal=(CMDRequestError, NetworkNotAllowed, ImportError)):
     last = None
     for i in range(n):
         try:
@@ -633,6 +633,28 @@ def select_iso_columns(raw: pd.DataFrame) -> pd.DataFrame:
         cols.append(found); rename[found] = std
     extra = [c for c in ISO_EXTRA if c in raw.columns]
     return raw[cols + extra].rename(columns=rename).round(6).copy()
+
+
+def read_isochrone(path: str, logage: float | None = None) -> pd.DataFrame:
+    """Isochrone from a file: a CMD download (.dat) or a CSV with the columns Gmag, G_BPmag, G_RPmag, Mass (+ label, logAge, MH).
+    A table with several ages needs logage: the nearest age in the table is taken (at most 0.03 dex away)."""
+    if path.lower().endswith('.csv'):
+        iso = pd.read_csv(path)
+        miss = [c for c in ('Gmag', 'G_BPmag', 'G_RPmag', 'Mass') if c not in iso]
+        if miss:
+            raise ValueError(f'{path}: isochrone columns missing: {miss}')
+    else:
+        with open(path, 'rb') as fh:
+            iso = select_iso_columns(parse_parsec(fh.read()))
+    ages = np.unique(iso['logAge'].to_numpy(float)) if 'logAge' in iso else np.array([])
+    if len(ages) > 1:
+        if logage is None:
+            raise ValueError(f'{path} holds {len(ages)} ages ({ages.min()} to {ages.max()}): say which one (logAge).')
+        near = ages[np.argmin(np.abs(ages - logage))]
+        if abs(near - logage) > 0.03:
+            raise ValueError(f'{path} has no isochrone near logAge {logage} (nearest: {near}).')
+        iso = iso[np.isclose(iso['logAge'], near)].reset_index(drop=True)
+    return iso
 
 
 def validate_parsec(iso: pd.DataFrame, logage: float, mh: float):

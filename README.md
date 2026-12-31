@@ -2,13 +2,13 @@
 
 [![CI](https://github.com/NIKHILKAUSHIK9/StarNest/actions/workflows/ci.yml/badge.svg)](https://github.com/NIKHILKAUSHIK9/StarNest/actions/workflows/ci.yml)
 
-**Photometry and kinematics of open star clusters with Gaia DR3 (DR4 support in v2.2.0 is experimental: see section 7)**: from a raw Gaia cone-search CSV to cluster members, extinction, an isochrone fit, 3-D / proper-motion kinematics and a mass-function comparison, in one web app and as plain Python modules.
+**Photometry and kinematics of open star clusters with Gaia DR3 and DR4** (DR4 support is experimental: see section 12). StarNest goes from a Gaia table of one sky field to cluster members, extinction, an isochrone fit, motions, the mass function, the total mass and the dynamical state. Use it as a web app, as single Python files in your terminal, or as a batch program for many clusters.
 
 | | |
 |---|---|
 | Live app | <https://starnest.streamlit.app/> |
 | Example cluster | UPK 545 (Gaia DR3 cone search, 36 432 sources) |
-| Language / stack | Python 3.10+ (NumPy, pandas, SciPy, scikit-learn, Astropy/astroquery, FastAPI) + HTML/JS front end (Plotly) |
+| Language / stack | Python 3.10+ (NumPy, pandas, SciPy, scikit-learn, Matplotlib, Astropy/astroquery, FastAPI) + HTML/JS front end (Plotly) |
 | Version | 2.2.0 (see `CHANGELOG.md`) |
 | Licence | MIT (see `LICENSE`) |
 | Security | Report privately: see `SECURITY.md` |
@@ -17,34 +17,430 @@
 
 ## Contents
 
-1. [What the app does](#1-what-the-app-does)
-2. [Workflow](#2-workflow)
-3. [Parameters by stage](#3-parameters-by-stage)
-4. [External websites and services](#4-external-websites-and-services)
-5. [Repository layout](#5-repository-layout)
-6. [Using the modules from Python](#6-using-the-modules-from-python)
-7. [Limitations and assumptions](#7-limitations-and-assumptions)
-8. [Team](#8-team)
-9. [How to cite](#9-how-to-cite)
-10. [References](#10-references)
-11. [Run the app on your own machine](#11-run-the-app-on-your-own-machine)
-12. [Local PARSEC grid, batch runs and tests](#12-local-parsec-grid-batch-runs-and-tests)
+1. [What StarNest does](#1-what-starnest-does)
+2. [Quick start: three ways to use it](#2-quick-start-three-ways-to-use-it)
+3. [Install and run the app on your computer](#3-install-and-run-the-app-on-your-computer)
+4. [The app, tab by tab](#4-the-app-tab-by-tab)
+5. [Single codes in your terminal](#5-single-codes-in-your-terminal)
+6. [Figures for MNRAS and ApJ](#6-figures-for-mnras-and-apj)
+7. [Batch runs and the local PARSEC grid](#7-batch-runs-and-the-local-parsec-grid)
+8. [Using the package from Python](#8-using-the-package-from-python)
+9. [Input data and workflow](#9-input-data-and-workflow)
+10. [Parameters by stage](#10-parameters-by-stage)
+11. [External websites and services](#11-external-websites-and-services)
+12. [Limitations and validation](#12-limitations-and-validation)
+13. [Repository layout](#13-repository-layout)
+14. [Tests and style](#14-tests-and-style)
+15. [Team](#15-team)
+16. [How to cite](#16-how-to-cite)
+17. [References](#17-references)
 
 ---
 
-## 1. What the app does
+## 1. What StarNest does
 
-| Stage | Question answered | Module |
+| Step | Question answered | Tab of the app | Single file | Module |
+|---|---|---|---|---|
+| Read the Gaia file | DR3 or DR4? Is the download complete? | Membership | `gaia_file.py` | `gaia_release.py` |
+| Membership | Which stars belong to the cluster? | Membership | `membership.py` | `gmm.py` |
+| Extinction | How much dust lies in front of it? | Isochrone | `extinction.py` | `extinction_isochrone.py`, `ext_law.py` |
+| Isochrone | Which age fits the colour-magnitude diagram (CMD)? Which mass has every star? | Isochrone | `isochrone_cmd.py`, `isochrone_fit.py` | `extinction_isochrone.py`, `stars.py` |
+| Mass function | Does the mass distribution follow Salpeter, Kroupa or Chabrier? | IMF | `mass_function.py` | `imf.py` |
+| Binaries and total mass | How heavy is the cluster, unseen stars included? | Kinematics | `binaries_total_mass.py` | `binaries.py` |
+| Kinematics | What is its 3-D shape? Does it expand or rotate? | Kinematics | `kinematics.py` | `kinematics.py` |
+| Dynamics | Are heavy stars concentrated? Is it relaxed? What is its orbit? | Kinematics | `dynamics.py` | `dynamics.py` |
+| Figures | Plots ready for a paper | every plot | `journal_figure.py` | `paper_figures.py` |
+
+All three ways of use run the same formulas and give the same numbers (tested, see section 14). Every module has a **GLOBAL CONFIGURATION** block at the top, so thresholds and defaults are changed in one place.
+
+## 2. Quick start: three ways to use it
+
+**A. The web app on your computer** (details: section 3)
+
+```bash
+git clone https://github.com/NIKHILKAUSHIK9/StarNest.git && cd StarNest
+python3 -m venv .venv && source .venv/bin/activate        # Windows: py -m venv .venv ; .venv\Scripts\Activate.ps1
+pip install -e ".[api]"
+uvicorn starnest.api:app --port 8000                       # then open http://localhost:8000
+```
+
+**B. One code, without the rest** (details: section 5). Copy one file from `standalone/`, install the packages named at its top, run it:
+
+```bash
+pip install numpy pandas scipy scikit-learn matplotlib
+python membership.py UPK_185_DR4_raw.csv --distance 546
+```
+
+The results are printed in the terminal and saved as CSV files and figures in `starnest_output/`.
+
+**C. Many clusters at once** (details: section 7)
+
+```bash
+python -m starnest run config.yaml
+```
+
+---
+
+## 3. Install and run the app on your computer
+
+The app runs **on your own computer**. An internet connection is needed for the display libraries of the page (Tailwind, Plotly, GSAP, fonts) and for two steps: dust values from IRSA and isochrones from CMD. Membership, kinematics and the mass function are calculated entirely on your machine.
+
+### 3.1 Requirements
+
+| Item | Needed |
+|---|---|
+| Python | 3.10 or newer (CI runs 3.10 and 3.12; developed with 3.13) |
+| Packages | declared in `pyproject.toml`; installed by `pip install -e ".[api]"` |
+| Browser | Any current Chrome, Edge, Firefox or Safari |
+| Data | your Gaia CSV (section 9.1) |
+
+### 3.2 Install (once)
+
+**Linux / macOS**
+
+```bash
+git clone https://github.com/NIKHILKAUSHIK9/StarNest.git
+cd StarNest
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[api]"
+```
+
+**Windows (PowerShell)**
+
+```powershell
+git clone https://github.com/NIKHILKAUSHIK9/StarNest.git
+cd StarNest
+py -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -e ".[api]"
+```
+
+No git? Download the repository as a ZIP from GitHub, extract it, and open a terminal in the extracted folder.
+
+`galpy` (orbit of the cluster) and `dustmaps` (Bayestar19 dust) are optional: `pip install -e ".[api,orbit,dust]"`.
+
+### 3.3 Start the app
+
+```bash
+uvicorn starnest.api:app --port 8000
+```
+
+Then open **http://localhost:8000** in your browser. The badge at the bottom of the page must read **"Engine: Python backend (PARSEC + IRSA)"**. Stop the app with `Ctrl + C`.
+
+### 3.4 Other ways to start
+
+| Goal | Command | Notes |
 |---|---|---|
-| 1. Membership | Which stars belong to the cluster? | `starnest/gmm.py` |
-| 2. Extinction | How much dust lies in front of the cluster? | `starnest/extinction_isochrone.py` |
-| 3. Isochrone | Which PARSEC isochrone matches the colour-magnitude diagram (CMD)? | `starnest/extinction_isochrone.py` |
-| 4. Kinematics | What is the 3-D shape of the cluster and how do the stars move on the sky? | `starnest/kinematics.py` |
-| 5. Mass function | Does the stellar mass distribution follow Salpeter, Kroupa or Chabrier? | `starnest/imf.py` |
+| Different port | `uvicorn starnest.api:app --port 8010` | open `http://localhost:8010` |
+| Auto-reload while editing code | `uvicorn starnest.api:app --reload` | development only |
+| Streamlit front end on your machine | `pip install -r streamlit_app/requirements.txt` then `streamlit run streamlit_app/streamlit_app.py` | same page, backend runs inside Streamlit |
+| Page only, no server | open `index.html` in the browser | GMM, kinematics and IMF run in the browser; IRSA and PARSEC are unavailable (badge: "Engine: in-browser") |
+| Use the back end with a page opened from a file | start `uvicorn starnest.api:app --port 8000`, then open `index.html` | the page finds `http://localhost:8000/api` by itself |
 
-`starnest/api.py` is the FastAPI back end that connects the modules to the web page (`index.html`, `assets/`). Each module has a **GLOBAL CONFIGURATION** block at the top, so thresholds and defaults can be changed in one place.
+### 3.5 Troubleshooting
 
-## 2. Workflow
+| Symptom | Cause | Fix |
+|---|---|---|
+| `ModuleNotFoundError` | Packages not installed or the virtual environment is not active | activate `.venv`, run `pip install -e ".[api]"` |
+| `Address already in use` | Port 8000 is taken | use `--port 8010` |
+| Badge says "in-browser" | Back end not reachable | check the terminal for errors; open `http://localhost:8000/api/health` (should return JSON) |
+| Page looks unstyled or plots are missing | No internet for the CDN libraries | connect to the internet and reload |
+| IRSA or PARSEC step red, "connect timeout" | Network, proxy or IPv6 problem | set an environment variable before starting: `STARNEST_NO_PROXY=1` (ignore the system proxy), `STARNEST_PROXY=http://host:port` (force a proxy) or `STARNEST_IPV4_ONLY=1`; on Windows PowerShell use `$env:STARNEST_NO_PROXY="1"` |
+| PARSEC error "did not return an output file" | CMD server busy or rejected the parameters | read the message in the tracker; check `logAge` (6.6 to 10.13) and `[M/H]`; retry after a minute |
+| "Missing required columns" | The CSV lacks columns from section 9.1 | export all of them from VizieR |
+| Upload refused | File larger than 50 MB | raise `MAX_UPLOAD_MB` in `starnest/api.py` |
+
+---
+
+## 4. The app, tab by tab
+
+Work from left to right: every tab uses the result of the tab before it. A `?` next to a setting explains it. The badge at the lower left says which engine calculates (Python, or the smaller one in the browser when no server answers).
+
+### 4.1 Membership
+
+1. Drop the Gaia CSV (up to 50 MB). The release (DR3 or DR4) is recognised from the columns; you can force it. A warning appears when the download was cut.
+2. Type the distance of the cluster (`Dist Lit`). Leave `Half Width` empty: it is calculated from the file (section 10.1).
+3. Press **Run GMM Analysis**.
+
+| Feature | What it does |
+|---|---|
+| Quality cuts | limits on RUWE, gofAL, proper-motion errors, parallax S/N and visibility periods; the preset follows the release |
+| GMM components, optimizer, cutoff, parallax zero-point | control of the mixture fit; `Auto` chooses the number of Gaussians with the BIC |
+| Window line under the button | the window used, where its half width comes from, and a warning when it cuts part of the cluster |
+| Plots | sky (RA, Dec), proper motions, parallax histogram, CMD of members and non-members |
+| Membership reliability | members when all values are moved within their errors, and a second method (HDBSCAN) |
+| Cluster-component rule | tightest group (default) or the group nearest to a literature motion; prefill from Hunt & Reffert (2023) |
+| **Download Filtered Members CSV** | the member table with `PMemb` |
+| **Start over** | clears file, settings and results |
+
+### 4.2 Isochrone
+
+1. Choose the source of E(B-V), type `log(Age/yr)` and `[M/H]`.
+2. Press **Apply Extinction & Fetch PARSEC**. The tracker shows every network step in green or red.
+3. Change E(B-V) with the box or the slider until the curve fits, or press **Fit** in the likelihood panel.
+
+| Feature | What it does |
+|---|---|
+| Data source | members of the first tab, or your own CSV of members |
+| E(B-V) source | IRSA for every star (average used), IRSA at the centre, IRSA per sky cell, or a typed value; optional scaling to the cluster distance |
+| Extinction in the fit | dust on the isochrone (default) or removed from the stars; never both |
+| Isochrone passbands | Gaia EDR3 = DR3 or Gaia DR4, automatic from the file |
+| Show stars | switch star types on and off: main sequence, pre-main sequence, white dwarfs, giants, colours out of range |
+| Likelihood fit | A_V, distance modulus, share of binaries and outliers with errors; **Draw the curve with this E(B-V)** copies the result |
+| Downloads | original PARSEC file, members with IRSA values, extinction table, isochrone table |
+
+### 4.3 Kinematics
+
+| Feature | What it does |
+|---|---|
+| **Compute Kinematics** | 3-D map (stars with good parallaxes, shrunk parallaxes or all stars; Galactic or equatorial axes) and arrows of the motion relative to the cluster. The arrows show the direction only, they all have the same length |
+| Text under the 3-D map | tells whether the length along the line of sight is real or only parallax error |
+| Velocities | v_out (expansion), v_az (rotation), dispersion sigma_1D with errors, virial dispersion |
+| Binaries & total mass | mass of the primary and the companion of every star, total mass with the unseen stars; full table as CSV |
+| Dynamics | mass segregation Lambda_MSR, tidal radius, relaxation time, orbit (needs galpy and radial velocities) |
+
+### 4.4 IMF
+
+| Feature | What it does |
+|---|---|
+| Completeness limit | measured from the file; the slider sets your own value |
+| Bins, mass range, companions | number of bins (automatic or typed), lowest and highest mass, companion masses of the binaries step |
+| Mass function | points with Poisson errors, fitted slope Gamma, curves of Salpeter, Kroupa and Chabrier with their reduced chi^2 |
+| Completeness plot | share of stars kept by the quality cuts against G |
+| Downloads | table of bins, table of the model comparison |
+
+### 4.5 Everywhere
+
+- **Download icon in the toolbar of every plot**: figures for MNRAS or ApJ (section 6), or the picture as it is on the screen.
+- Zoom, pan and hidden legend entries are kept in the downloaded figure.
+- A browser refresh keeps the typed values, the open tab and the results, as long as the server still holds the session (6 hours).
+- The page works on a phone; the footer holds the citations as BibTeX.
+
+---
+
+## 5. Single codes in your terminal
+
+The folder `standalone/` holds every processing step as **one file that needs nothing else of StarNest**. Copy the file you want, run it, read the results in the terminal. No web page, no server, no installation of this project.
+
+| File | Input | Prints and saves |
+|---|---|---|
+| `literature_lookup.py` | name of a cluster | distance, parallax, proper motion from Hunt & Reffert (2023); needs internet and `astroquery` |
+| `gaia_file.py` | raw Gaia CSV | release, parallax correction, completeness of the field, table with uniform column names |
+| `membership.py` | raw Gaia CSV, `--distance` | members, non-members, completeness curve, four figures; `--check` adds the reliability test |
+| `extinction.py` | members | E(B-V), A_V, A_G, A_BP, A_RP, distance modulus, dust-free magnitudes and colours |
+| `isochrone_cmd.py` | members, `--age` | extinction, PARSEC isochrone (downloaded or from a file), star types, masses, CMD figure |
+| `isochrone_fit.py` | stars | best A_V and distance modulus with errors; `--ages 8.0 8.9 0.05` compares ages |
+| `mass_function.py` | stars, or any list of masses | slope Gamma with error, comparison with Salpeter, Kroupa, Chabrier, figure |
+| `binaries_total_mass.py` | stars | primary and companion masses, total mass |
+| `kinematics.py` | members or stars | expansion, rotation, velocity dispersion, 3-D positions, two figures |
+| `dynamics.py` | stars | mass segregation, tidal radius, relaxation time, orbit |
+| `journal_figure.py` | any CSV | two columns as a figure for MNRAS or ApJ |
+
+### 5.1 How to run one file
+
+```bash
+pip install numpy pandas scipy scikit-learn matplotlib      # the exact list stands at the top of each file
+python mass_function.py my_masses.csv --min-mass 0.5         # any CSV with a column MC_Mass, Mass or mass
+python mass_function.py --help                               # all options
+```
+
+There are two ways to give your values: options in the terminal, or the block **RUN SETTINGS** at the top of the file (file name, distance, age, ...); then `python membership.py` alone is enough. The thresholds of the method are in the block **METHOD SETTINGS** right below.
+
+### 5.2 A whole cluster, file by file
+
+Each step finds the files of the steps before it when they lie in the same folder, so distance modulus, A_V, isochrone and completeness limit are not typed again.
+
+```bash
+python membership.py UPK_185_DR4_raw.csv --distance 546 --half-width 70
+python isochrone_cmd.py starnest_output/UPK_185_members.csv --age 8.45 --mh 0.01 --ebv 0.14
+python isochrone_fit.py starnest_output/UPK_185_stars.csv
+python mass_function.py starnest_output/UPK_185_stars.csv
+python binaries_total_mass.py starnest_output/UPK_185_stars.csv
+python kinematics.py starnest_output/UPK_185_stars.csv
+python dynamics.py starnest_output/UPK_185_stars.csv
+```
+
+What `mass_function.py` prints for this cluster:
+
+```
+Mass function: UPK_185
+----------------------
+  masses                  144           0 evolved stars and 0 rough masses left out
+  completeness limit   0.3452 Msun      measured: G_lim = 19.5
+  log M limit          -0.462
+  stars in the fit        139
+  Gamma                 -1.24           +- 0.151 (mle); Salpeter = -1.35
+  Gamma_err             0.151
+  Gamma from the bins  -1.335           +- 0.203
+  bins                      9
+  Salpeter chi2_nu      1.021           Cash, 7 degrees of freedom
+  Kroupa chi2_nu        1.075           Cash, 7 degrees of freedom
+  Chabrier chi2_nu      1.457           Cash, 7 degrees of freedom
+```
+
+| Situation | What to do |
+|---|---|
+| No internet | `--ebv 0.14` (typed) and `--isochrone file.dat` (a table downloaded before from https://stev.oapd.inaf.it/cgi-bin/cmd with A_V = 0 in the photometric system of your file) |
+| Only one step, own data | give the values as options, for example `binaries_total_mass.py stars.csv --isochrone iso.dat --dm 8.70 --av 0.38 --min-mass 0.35` |
+| Other figures | `--journal apj --fig-width double --formats pdf eps`; `--formats none` makes no figures |
+| Other folder or name | `--out results --name UPK_185` |
+
+### 5.3 In a notebook or in your own script
+
+```python
+from membership import run                     # membership.py lies next to the notebook
+r = run("UPK_185_DR4_raw.csv", distance=546)
+members = r["members"]                         # pandas DataFrame
+print(len(members), r["distance_pc"], r["half_width_pc"])
+```
+
+Every file has a `run(...)` function that returns the results and writes nothing.
+
+### 5.4 Where these files come from
+
+They are generated from the package by `python tools/build_standalone.py`: the functions a step needs are copied into one file. Change the method in `starnest/`, run the tool, and web app and single files stay equal; a test fails when they do not. With the whole project installed, the same steps run as `python -m starnest.steps.membership ...`.
+
+---
+
+## 6. Figures for MNRAS and ApJ
+
+Click the download icon in the toolbar of a plot, choose the journal, the width and the format.
+
+| Setting | MNRAS | ApJ, AJ (AAS journals) |
+|---|---|---|
+| One column | 84 mm | 85 mm |
+| Page width | 178 mm | 180 mm |
+| Vector files (recommended) | EPS, PDF | EPS, PDF |
+| Pixel files | TIFF, 800 dpi | TIFF 800 dpi, PNG 600 dpi |
+
+What the figures follow, from the author instructions of [MNRAS](https://academic.oup.com/mnras/pages/general_instructions) and the [AAS graphics guide](https://journals.aas.org/graphics-guide), read on 31 December 2026:
+
+| Rule | Asked for | StarNest |
+|---|---|---|
+| Letters at the printed size | about 8 pt (MNRAS), at least 6 pt (AAS), Times or similar | 8 pt axes, 7 pt legend, STIX (Times-like), fonts embedded |
+| Lines | at least 0.3 pt (MNRAS), 0.5 pt (AAS) | 0.6 pt axes, 0.6 pt or more for data |
+| Axes | border and tick marks on all sides, units like km s^-1 | yes |
+| Colour | readable for colour-blind readers and in grey, no red with green | colour-blind-safe colours, and every group has its own symbol or line style |
+| Title | belongs in the caption | none in the figure |
+| One figure per file, no transparency | yes | yes |
+
+Include the file **without** a width option, because it already has the printed size:
+
+```latex
+\begin{figure}
+  \centering
+  \includegraphics{UPK_185_CMD_isochrone_fit_mnras_1col.pdf}
+  \caption{Colour-magnitude diagram of UPK 185 with the PARSEC isochrone of log(age/yr) = 8.45.
+  Alt text: ...}
+\end{figure}
+```
+
+MNRAS also asks for an alt text under every caption. The widths come from the classes `mnras.cls` and `aastex631.cls`; for another journal add a line to `JOURNALS` in `starnest/paper_figures.py`.
+
+The same figures come from the single files (`--journal`, `--fig-width`, `--formats`) and from batch runs (`paper_figures:` in the config, section 7.1). The menu also offers the plot as it is on the screen: PNG on white, PNG on dark, SVG. When the page runs without the Python engine, only these are available.
+
+---
+
+## 7. Batch runs and the local PARSEC grid
+
+### 7.1 Batch runs
+
+```
+pip install -e ".[api]"
+python -m starnest run config.yaml [--out DIR] [--only NAME ...]
+```
+
+`config.yaml` has `output_dir`, `steps`, `defaults` (one dict per step: gmm, cmd, imf, binaries, velocities, dynamics, isofit) and `clusters` (name, csv, optional per-step overrides). See `examples/config.example.yaml`. Per cluster it writes the member / extinction / isochrone / IMF / binary CSVs (`index=False`), PDF + PNG figures and `<name>_report.pdf` (one A4 page, warnings included). Per run it writes `summary.csv` (N, d, E(B-V), logAge, Gamma, sigma_Gamma, MSR, v_out, sigma_1D plus status, isochrone source, isochrone passbands (`photsys`), warnings) and `run_manifest.json` (parameters, package versions, SHA-256 of every input and of the grid). The CLI calls the same FastAPI app in-process, so its numbers are the web page's numbers. Exit code 0 = all ok, 1 = a cluster or step failed (others still written), 2 = config error.
+
+Figures for a journal: add `paper_figures: {journal: mnras, width: single, formats: [pdf, eps]}` to the config (top level).
+
+### 7.2 Local PARSEC grid (no CMD request at run time)
+
+```
+python -m starnest.build_grid   # once, needs internet: 11 CMD requests (+3 checks), resumable with --resume
+```
+
+Writes `data/parsec_grid.parquet`: logAge 6.6-10.1 (step 0.05) x [M/H] -0.5..+0.5 (step 0.1), A_V = 0, Gaia EDR3 (= DR3) Vega system. For DR4 files build a second grid with `python -m starnest.build_grid --photsys gaiaDR4` (`data/parsec_grid_gaiaDR4.parquet`); a grid of one system never serves the other, and without a matching grid CMD is asked. `get_parsec()` then blends the 4 surrounding isochrones bilinearly (per evolutionary phase, equal normalised arc length in the HR diagram) and applies A_V analytically with the A_band/A_V coefficients **measured from CMD at build time** (stored in the file). These are one value per band, taken from the hot main sequence at logAge 8, whereas CMD varies them with temperature, so a reddened grid isochrone is too faint at the cool end (by up to about 0.4 mag in G per magnitude of A_V for M dwarfs): use `STARNEST_PARSEC_SOURCE=cmd` unless A_V is small. The reddening self-check is kept, but for a grid isochrone it only tests that the shift lands in the expected range: it is not independent. The build also compares the interpolation with three off-grid CMD isochrones and stores the errors in the file (`interp_check`).
+
+| Setting | Values | Effect |
+|---|---|---|
+| `STARNEST_PARSEC_SOURCE` | `auto` (default), `grid`, `cmd` | `auto`: grid if it covers (logAge, [M/H]), else CMD; `grid`: never contact CMD; `cmd`: ignore the grid |
+| `STARNEST_PARSEC_GRID` | path | `gaiaEDR3` grid file (default `data/parsec_grid.parquet`); the DR4 grid is looked for next to it with the suffix `_gaiaDR4` |
+| `STARNEST_ALLOW_MOCK_GRID` | `1` | tests only: a grid whose metadata says `source: MOCK` is refused otherwise |
+
+`.gitignore` keeps `data/` out of the repository except the two grid files, so you can commit the finished grid (needed if the Streamlit app should not call CMD).
+
+### 7.3 Examples and cross-verification against the literature
+
+`examples/` holds the batch config template, a literature-table template and `verify.py`. No expected outputs are committed: age, E(B-V), masses and the mass-function slope depend on the isochrone, so they are only meaningful when produced with the real PARSEC grid (section 7.2) on your machine. See `examples/README.md` for the run order.
+
+```
+python -m starnest run my_config.yaml --out starnest_output
+python examples/verify.py starnest_output/summary.csv my_literature_table.csv
+```
+
+`verify.py` compares your run with a literature table **you** supply (it never uses StarNest's own earlier output as the reference), using tolerances fixed in the `GLOBAL CONFIGURATION` block at the top of the script; it exits 1 if any checked value is outside its tolerance or missing.
+
+---
+
+## 8. Using the package from Python
+
+```python
+from starnest import gmm as GMM, kinematics as KIN, imf as IMF
+
+raw   = GMM.load_raw("UPK545.csv")
+clean = GMM.apply_quality_cuts(raw)                                   # section 10.1 cuts
+hw    = GMM.auto_half_width(clean, 341.0)["half_width"]                # or type your own half width in pc
+res   = GMM.run_gmm(clean, distance_lit_pc=341.0, half_width_pc=hw, optimizer="converged")
+print(res.k, res.summary["n_members"])                                # chosen K, members
+
+kin = KIN.compute_kinematics(res.members, mode="precision", max_frac=0.05)
+KIN.save_kinematics(kin, "UPK545", out_dir="starnest_output")           # CSV files (index=False)
+
+imf = IMF.compute_imf(masses)                                         # masses: array in Msun
+print(imf.chi2)                                                       # reduced chi^2 per model
+```
+
+Stage 2-3 functions (`apply_extinction`, `get_parsec`, `fit_quality`) are in `starnest.extinction_isochrone`; without the local grid they need internet access. Install from a clone with `pip install -e ".[api]"`: the web page and its assets are read from the repository folder (set `STARNEST_ROOT` to use another folder).
+
+---
+
+## 9. Input data and workflow
+
+### 9.1 Input data
+
+The input is a Gaia DR3 CSV exported from VizieR (catalogue `I/355/gaiadr3`) with these columns (names as VizieR writes them):
+
+| Column | Meaning | Unit | Used in |
+|---|---|---|---|
+| `RA_ICRS`, `DE_ICRS` | Sky position (ICRS) | deg | extinction, kinematics, sky plots |
+| `Plx`, `e_Plx` | Parallax and its error | mas | distance, quality cut, GMM, kinematics |
+| `pmRA`, `pmDE`, `e_pmRA`, `e_pmDE` | Proper motion (RA includes cos Dec) and errors | mas/yr | quality cut, GMM, kinematics |
+| `Gmag`, `BPmag`, `RPmag`, `BP-RP` | Gaia magnitudes and colour (Vega) | mag | CMD, extinction |
+| `RUWE`, `gofAL`, `Nper` | Astrometric quality flags | - | quality cut |
+
+**Gaia DR4 files (Gaia Archive export) - preview.** An archive CSV is read as well. The release is detected from the column names (a file with
+`tentative_parallax_bias`, `unreliable_astrometry` or `unreliable_g_photometry` is DR4) and the columns are mapped to the names in the table above
+(`parallax` to `Plx`, `visibility_periods_used` to `Nper`, `astrometric_gof_al` to `gofAL`, `phot_g_mean_mag` to `Gmag`, and so on). `true`/`false`
+flags become 1/0, the `target_*` columns and the archive's `epoch` column (the target's epoch, not the data epoch) are dropped, and
+`/api/upload-raw` answers with `release`, `epoch` and `missing_columns`. An optional `release` form field (`auto`, `DR3`, `DR4`) or a per-cluster
+`release:` key in the batch config forces the release; a value that contradicts the columns is refused with HTTP 400.
+
+The per-star parallax bias and the DR4 quality cuts are described below; the isochrone is requested in the DR4 passbands (section 10.3). DR4 results are
+still experimental: the DR3-against-DR4 validation gate did not pass (section 12).
+
+A VizieR export that holds a second table (a `#Table` block after the first) is read up to that block only.
+
+**Gaia DR4 quality rules (Phase 2).** DR3 files run exactly as before (quality preset `DR3` = the original cuts, no parallax correction). A DR4 file gets
+preset `DR4`: RUWE < 1.4, Nper > 19 (DR3's 10 scaled by the 66/34-month baseline), `E_PM_MAX` unchanged, stars flagged `unreliable_astrometry` dropped, and stars
+Gaia gave no quality solution (RUWE missing or Nper = 0) kept but marked `Quality_flag = 'unvetted'` (they count for membership, IMF and mass segregation; the
+velocity fits leave them out). Parallax: if the file has `tentative_parallax_bias`, `Plx = parallax - bias` per star (`Plx_raw` keeps the archive value); without
+that column nothing is applied and a warning is recorded. Config keys per cluster: `plx_correction: auto|bias_column|none`, and `gmm: {quality_preset: dr3}` to run a
+DR4 file with the DR3-equivalent cuts (sensitivity run). Every file is checked for truncation (row count equal to a query limit, or uneven azimuthal density):
+a truncated cone is an arbitrary subset of the sky, so re-export without a row limit. The photometric shift between the releases (`phot_offset: dr3_equivalent`) is off by default; when it is switched on the isochrone goes back to the EDR3 passbands.
+
+### 9.2 Workflow
 
 ```
 Gaia DR3 CSV (VizieR) or DR4 CSV (Gaia Archive)
@@ -71,41 +467,9 @@ Typical use in the web app: upload the CSV on the **GMM** tab, run the analysis,
 
 ---
 
-## 3. Parameters by stage
+## 10. Parameters by stage
 
-### 3.0 Input data
-
-The input is a Gaia DR3 CSV exported from VizieR (catalogue `I/355/gaiadr3`) with these columns (names as VizieR writes them):
-
-| Column | Meaning | Unit | Used in |
-|---|---|---|---|
-| `RA_ICRS`, `DE_ICRS` | Sky position (ICRS) | deg | extinction, kinematics, sky plots |
-| `Plx`, `e_Plx` | Parallax and its error | mas | distance, quality cut, GMM, kinematics |
-| `pmRA`, `pmDE`, `e_pmRA`, `e_pmDE` | Proper motion (RA includes cos Dec) and errors | mas/yr | quality cut, GMM, kinematics |
-| `Gmag`, `BPmag`, `RPmag`, `BP-RP` | Gaia magnitudes and colour (Vega) | mag | CMD, extinction |
-| `RUWE`, `gofAL`, `Nper` | Astrometric quality flags | - | quality cut |
-
-**Gaia DR4 files (Gaia Archive export) - preview.** An archive CSV is read as well. The release is detected from the column names (a file with
-`tentative_parallax_bias`, `unreliable_astrometry` or `unreliable_g_photometry` is DR4) and the columns are mapped to the names in the table above
-(`parallax` to `Plx`, `visibility_periods_used` to `Nper`, `astrometric_gof_al` to `gofAL`, `phot_g_mean_mag` to `Gmag`, and so on). `true`/`false`
-flags become 1/0, the `target_*` columns and the archive's `epoch` column (the target's epoch, not the data epoch) are dropped, and
-`/api/upload-raw` answers with `release`, `epoch` and `missing_columns`. An optional `release` form field (`auto`, `DR3`, `DR4`) or a per-cluster
-`release:` key in the batch config forces the release; a value that contradicts the columns is refused with HTTP 400.
-
-The per-star parallax bias and the DR4 quality cuts are described below; the isochrone is requested in the DR4 passbands (section 3.3). DR4 results are
-still experimental: the DR3-against-DR4 validation gate did not pass (section 7).
-
-A VizieR export that holds a second table (a `#Table` block after the first) is read up to that block only.
-
-**Gaia DR4 quality rules (Phase 2).** DR3 files run exactly as before (quality preset `DR3` = the original cuts, no parallax correction). A DR4 file gets
-preset `DR4`: RUWE < 1.4, Nper > 19 (DR3's 10 scaled by the 66/34-month baseline), `E_PM_MAX` unchanged, stars flagged `unreliable_astrometry` dropped, and stars
-Gaia gave no quality solution (RUWE missing or Nper = 0) kept but marked `Quality_flag = 'unvetted'` (they count for membership, IMF and mass segregation; the
-velocity fits leave them out). Parallax: if the file has `tentative_parallax_bias`, `Plx = parallax - bias` per star (`Plx_raw` keeps the archive value); without
-that column nothing is applied and a warning is recorded. Config keys per cluster: `plx_correction: auto|bias_column|none`, and `gmm: {quality_preset: dr3}` to run a
-DR4 file with the DR3-equivalent cuts (sensitivity run). Every file is checked for truncation (row count equal to a query limit, or uneven azimuthal density):
-a truncated cone is an arbitrary subset of the sky, so re-export without a row limit. The photometric shift between the releases (`phot_offset: dr3_equivalent`) is off by default; when it is switched on the isochrone goes back to the EDR3 passbands.
-
-### 3.1 Stage 1: quality cuts and GMM membership (`gmm.py`)
+### 10.1 Stage 1: quality cuts and GMM membership (`gmm.py`)
 
 **Quality cuts** keep stars with a well-behaved astrometric solution. A star must pass all of them.
 
@@ -151,27 +515,9 @@ Why 5 `sigma`: fake clusters with known members were put into the real DR4 field
 
 Stage 1 applies **no** extinction: the member table carries only observed-plane columns (`M_G_obs`, `bp_rp_obs`) and a provisional `Star_Type` (`Star_Type_plane` = observed). `M_G_corr`, `bp_rp_corr` and `MC_Mass` appear after stage 2, together with `E_BV_used` (the E(B-V) actually applied) and `Mass_quality` (`ok` / `approx`). An explicit `ebv_ui` in the stage-1 request is still honoured and stamped in `E_BV_used`.
 
-### New analysis endpoints (additive; existing routes are unchanged)
+### 10.2 Stage 2: extinction (`extinction_isochrone.py`, `ext_law.py`)
 
-| Endpoint | Module | What it returns |
-|---|---|---|
-| `POST /api/gmm-diagnostics` | `gmm.py` | HDBSCAN cross-check (Jaccard overlap with the GMM members) and per-star PMemb scatter from `N_RESAMPLE` draws within the Gaia errors |
-| `POST /api/compute-binaries` | `binaries.py` | `MC_Mass`, `MC_CompMass`, `is_binary`, `q` per star (nearest synthetic system in G, BP, RP, `N_MC` repeats) and the cluster mass `M_T`. `is_binary` is a probability under the assumed `F_BIN`, not a detection. `M_T` uses the completeness limit of the mass function: `fit_min_logM` in this request, else the value last set in `/api/compute-imf` (slider), else the measured limit |
-| `POST /api/compute-velocities` | `kinematics.py` | `v = 4.74 mu / plx`, perspective-corrected (Gaia RV), median `v_out` / `v_az` with bootstrap errors, ML `sigma_1D` with an outlier mixture chosen by delta-BIC, virial sigma |
-| `POST /api/compute-dynamics` | `dynamics.py` | Mass-segregation ratio sweep, tidal radius, relaxation time, optional galpy orbit and tail check |
-| `POST /api/fit-isochrone-likelihood` | `extinction_isochrone.py` | Likelihood fit of A_V, DM, equal-mass-binary fraction and outlier fraction; `dust_source` = `sfd` / `bayestar` / `free` |
-| `GET /api/download-irsa` | `api.py` | The filtered member file with the E(B-V) columns IRSA returned for every star |
-| `GET /api/session?filename=` | `api.py` | What the server still holds for this visitor (upload reply and newest GMM reply of that file); lets the page come back after a browser refresh |
-| `GET /api/hunt-reffert?name=` | `gmm.py` | Optional literature prefill; never applied automatically |
-
-`/api/run-gmm` also accepts optional `cluster_rule` (`smallest_det` or `closest_to_literature`, with `lit_pm` and `lit_plx`). `half_width_mode: auto` calculates the half width from the file (`distance_lit` is then required). The reply states the rule used (`stats.cluster_rule`), the window, where its half width comes from and the window check (`stats.window`).
-**Saving plots.** Every plot has a download icon in its toolbar, next to zoom and pan. It saves what is on the screen, zoom included, as `<cluster>_<plot>.png`: PNG on white (for papers, usually 2100 to 3700 pixels wide, colours darkened so that they can be seen on white, isochrone in black), PNG on the dark background, or SVG on white.
-
-Everything that needs an isochrone (binaries, dynamics, isochrone fit) requires the "Apply Extinction & Fetch PARSEC" step first.
-
-### 3.2 Stage 2: extinction (`extinction_isochrone.py`, `ext_law.py`)
-
-Dust between us and the cluster dims and reddens the stars. The colour excess E(B-V) is read from the SFD dust map [7] through IRSA (see section 4).
+Dust between us and the cluster dims and reddens the stars. The colour excess E(B-V) is read from the SFD dust map [7] through IRSA (see section 11).
 
 | Parameter | Default | What it is | How it is used |
 |---|---|---|---|
@@ -217,7 +563,7 @@ With constants, stars and isochrone sat on different scales in the `intrinsic` v
 | Cluster | b (deg) | E(B-V) SFD | A_V from IRSA | A_V scaled to the distance | A_V from the CMD or the literature |
 |---|---|---|---|---|---|
 | Ruprecht 147 | -12.8 | 0.129 | 0.35 | 0.15 | 0.34 (fit) |
-| UPK 545 | -10.0 | 0.183 | 0.50 | 0.19 | near 0 (fit), see section 7 |
+| UPK 545 | -10.0 | 0.183 | 0.50 | 0.19 | near 0 (fit), see section 12 |
 | NGC 2910 | -1.2 | 1.805 | 4.95 | 0.90 | 0.75 (fit) |
 | Stock 2 | -1.6 | 1.155 | 3.17 | 0.26 | 0.86 (fit), 0.84 [24] |
 
@@ -243,7 +589,7 @@ The last cut is there because real red dwarfs are 0.04 to 0.14 mag redder in BP-
 
 **Unconstrained binary fraction (`f_bin_pegged`, `fit_valid`).** `/api/fit-isochrone-likelihood` adds `f_bin_pegged` (`upper` when the fitted `f_bin` >= `F_BIN_PEG_HI` = 0.99, `lower` when <= `F_BIN_PEG_LO` = 0.01, else `null`) and `fit_valid` (`false` only for `upper`). An `f_bin` near 1 means almost every star sits on the equal-mass-binary sequence, which is unphysical: the likelihood then has no information on A_V, age or distance (Haffner 14: BIC keeps falling to the edge of the age grid with `f_bin` = 1). Treat such a fit as not constrained. The flag never alters the fit. The same response carries `av_pegged` (`lower` / `upper` / `null`): `A_V` within `AV_PEG_TOL` = 0.01 mag of its bound (`AV_BOUNDS` = 0 to 5). Then the bound or the dust-map prior, not the CMD, set `A_V` and the isochrone distance (NGC 2910: SFD prior 5.03 against an upper bound of 5.0). It also never alters the fit.
 
-### 3.3 Stage 3: PARSEC isochrone and fit (`extinction_isochrone.py`)
+### 10.3 Stage 3: PARSEC isochrone and fit (`extinction_isochrone.py`)
 
 The isochrone is requested from the CMD 3.9 web service (PARSEC [10], [11]) in the Vega system that matches the photometry of the uploaded file.
 
@@ -271,7 +617,7 @@ The isochrone is requested from the CMD 3.9 web service (PARSEC [10], [11]) in t
 | `CHECK_DG_RANGE`, `CHECK_DC_RANGE` | 0.55 to 1.10; 0.25 to 0.65 | Expected shift of the reddened isochrone per unit A_V in G and in BP-RP | self-check that the server really applied A_V |
 | `CMD_TIMEOUT_S`, `ISO_RETRIES`, `ISO_WAIT_S`, `CMD_MIN_INTERVAL_S` | 180 s, 4, 5 s, 2 s | Network politeness for the shared server | retry only on connection errors |
 
-**Star types and masses** (`classify_star`, `derive_columns` in `starnest/api.py`): rough labels from the de-reddened CMD, used for colours and for excluding evolved stars from the mass function.
+**Star types and masses** (`classify_star`, `derive_columns` in `starnest/stars.py`): rough labels from the de-reddened CMD, used for colours and for excluding evolved stars from the mass function.
 
 | Type | Rule (`M_G` = `M_G_corr`, `c` = `bp_rp_corr`) |
 |---|---|
@@ -282,7 +628,7 @@ The isochrone is requested from the CMD 3.9 web service (PARSEC [10], [11]) in t
 
 Mass (`MC_Mass`): among all isochrone branches that reach the star's `M_G` (pre-main sequence, main sequence, turn-off, giants), the mass is read from the one closest in colour. White dwarfs get no isochrone mass; outside the isochrone range a piecewise mass-luminosity relation is the fallback (flagged in `MC_Mass_src`, `Mass_quality = approx`). `Pre-Main Sequence` is not used above logAge 8.7. These thresholds are heuristic and not calibrated.
 
-### 3.4 Stage 4: kinematics (`kinematics.py`)
+### 10.4 Stage 4: kinematics (`kinematics.py`)
 
 | Parameter | Default | What it is | How it is used |
 |---|---|---|---|
@@ -301,7 +647,7 @@ Outputs: x, y, z, distance and `e_Plx/Plx` per star; the residual proper motion 
 | `angle_to_los_deg` | Angle between the long axis and the line of sight (a needle along the line of sight signals parallax-error smearing) |
 | `expected_err_sd_pc`, `implied_depth_pc` | Spread expected from parallax errors alone, and the remaining true depth `sqrt(observed^2 - expected^2)` |
 
-### 3.5 Stage 5: mass function (`imf.py`)
+### 10.5 Stage 5: mass function (`imf.py`)
 
 | Parameter | Default | What it is | How it is used |
 |---|---|---|---|
@@ -323,7 +669,7 @@ Outputs: x, y, z, distance and `e_Plx/Plx` per star; the residual proper motion 
 | `MF_LABEL_INITIAL`, `MF_LABEL_PRESENT`, `IMF_LOGAGE_SPLIT` | IMF / Present-Day Mass Function, 7.5 | Heading and plot title follow the age: log(age/yr) <= 7.5 -> "Initial Mass Function (IMF)", above -> "Present-Day Mass Function" (stellar evolution and dynamics have modified the observed mass function) | label |
 | `COMPLETENESS_G50`, `COMPLETENESS_W` | 17.2, 0.65 | Illustrative logistic completeness curve; **an assumption**, shown (flagged) only when no measured curve exists | display only |
 
-### 3.6 Web-service and session settings (`starnest/api.py`)
+### 10.6 Web-service and session settings (`starnest/api.py`)
 
 | Parameter | Default | Meaning |
 |---|---|---|
@@ -331,9 +677,27 @@ Outputs: x, y, z, distance and `e_Plx/Plx` per star; the residual proper motion 
 | `SESSION_MAX`, `SESSION_TTL_S` | 20, 6 h | Visitor sessions kept in memory, and idle time before one is dropped; every visitor has a private state |
 | `STARNEST_NO_PROXY`, `STARNEST_PROXY`, `STARNEST_IPV4_ONLY` | environment variables | Network switches for IRSA and CMD calls: ignore the system proxy, force a proxy URL, use IPv4 only |
 
+### 10.7 Routes of the web service
+
+| Endpoint | Module | What it returns |
+|---|---|---|
+| `POST /api/gmm-diagnostics` | `gmm.py` | HDBSCAN cross-check (Jaccard overlap with the GMM members) and per-star PMemb scatter from `N_RESAMPLE` draws within the Gaia errors |
+| `POST /api/compute-binaries` | `binaries.py` | `MC_Mass`, `MC_CompMass`, `is_binary`, `q` per star (nearest synthetic system in G, BP, RP, `N_MC` repeats) and the cluster mass `M_T`. `is_binary` is a probability under the assumed `F_BIN`, not a detection. `M_T` uses the completeness limit of the mass function: `fit_min_logM` in this request, else the value last set in `/api/compute-imf` (slider), else the measured limit |
+| `POST /api/compute-velocities` | `kinematics.py` | `v = 4.74 mu / plx`, perspective-corrected (Gaia RV), median `v_out` / `v_az` with bootstrap errors, ML `sigma_1D` with an outlier mixture chosen by delta-BIC, virial sigma |
+| `POST /api/compute-dynamics` | `dynamics.py` | Mass-segregation ratio sweep, tidal radius, relaxation time, optional galpy orbit and tail check |
+| `POST /api/paper-figure` | `paper_figures.py` | One plot of the page as PDF, EPS, TIFF or PNG for MNRAS or the AAS journals; the request holds the visible series, nothing is stored |
+| `POST /api/fit-isochrone-likelihood` | `extinction_isochrone.py` | Likelihood fit of A_V, DM, equal-mass-binary fraction and outlier fraction; `dust_source` = `sfd` / `bayestar` / `free` |
+| `GET /api/download-irsa` | `api.py` | The filtered member file with the E(B-V) columns IRSA returned for every star |
+| `GET /api/session?filename=` | `api.py` | What the server still holds for this visitor (upload reply and newest GMM reply of that file); lets the page come back after a browser refresh |
+| `GET /api/hunt-reffert?name=` | `gmm.py` | Optional literature prefill; never applied automatically |
+
+`/api/run-gmm` also accepts optional `cluster_rule` (`smallest_det` or `closest_to_literature`, with `lit_pm` and `lit_plx`). `half_width_mode: auto` calculates the half width from the file (`distance_lit` is then required). The reply states the rule used (`stats.cluster_rule`), the window, where its half width comes from and the window check (`stats.window`).
+
+Everything that needs an isochrone (binaries, dynamics, isochrone fit) requires the "Apply Extinction & Fetch PARSEC" step first.
+
 ---
 
-## 4. External websites and services
+## 11. External websites and services
 
 | Service | Address | Used for | Needed when |
 |---|---|---|---|
@@ -348,60 +712,7 @@ IRSA and CMD are shared public services: the app caches results, spaces its requ
 
 ---
 
-## 5. Repository layout
-
-```
-starnest/                       Python package (pyproject.toml); no UI code, every module can be imported on its own
-  api.py                          FastAPI back end: per-visitor sessions, upload, routes, star types, masses
-  schemas.py                      Pydantic request models (HTTP 400 naming the bad fields)
-  gmm.py                          Stage 1: quality cuts, GMM membership, reliability diagnostics
-  gaia_release.py                 Reads Gaia DR3 (VizieR) and DR4 (Gaia Archive) CSVs; maps them to the column names above
-  extinction_isochrone.py         Stages 2-3: IRSA extinction, PARSEC isochrone, fit quality, likelihood fit
-  ext_law.py                      Colour-dependent Gaia extinction A_G, A_BP, A_RP per A_V (fitted to CMD 3.9)
-  parsec_grid.py                  Local PARSEC grid: read, bilinear interpolation, A_V shift
-  build_grid.py                   One-off download of that grid from CMD 3.9 (one grid per photometric system)
-  kinematics.py                   Stage 4: 3-D map, proper-motion vectors, velocities
-  imf.py                          Stage 5: mass function and model comparison
-  binaries.py, dynamics.py        Binary-aware masses; mass segregation, tidal radius, relaxation time, orbit
-  cli.py, report.py               Batch runner; figure export and one-page report
-index.html                      Web page (markup)
-assets/                         css/styles.css; js/plot-tools.js (spacing of toolbar, title and legend, picture download); js/app.js (page logic, plots, in-browser fallback engine); js/panels.js (Python-only panels); js/release.js (Gaia DR3 / DR4: release selector, badge, warnings, DR4 cuts, Archive-column aliases for the in-browser engine);
-                                js/footer.js (footer, citation modal); js/tailwind-config.js
-images/team/                    Team photos (file name = member name)
-streamlit_app/                  Streamlit Community Cloud entry point, bridge and its requirements
-tests/                          pytest suite (runs offline)
-phase4_kit/, phase6_kit/        Pre-registered DR3-against-DR4 validation scripts and diagnostics (section 7); not needed to run the app
-examples/                       Batch config, literature table template, verify.py (section 12.4)
-.github/workflows/ci.yml        pytest + ruff on every push
-pyproject.toml                  Package metadata and dependencies (extras: api, orbit, dust, dev); ruff and pytest settings
-requirements.txt                `-e .[api]`: the same dependencies, for tools that look for this file name
-CITATION.cff, .zenodo.json      Citation metadata (GitHub "Cite this repository") and Zenodo archive metadata
-CHANGELOG.md                    Release notes (2.2.0, 1.1.0, 1.0.0)
-SECURITY.md                     Security policy (GitHub shows it under the Security tab and next to the README)
-LICENSE                         MIT licence
-```
-
-## 6. Using the modules from Python
-
-```python
-from starnest import gmm as GMM, kinematics as KIN, imf as IMF
-
-raw   = GMM.load_raw("UPK545.csv")
-clean = GMM.apply_quality_cuts(raw)                                   # section 3.1 cuts
-hw    = GMM.auto_half_width(clean, 341.0)["half_width"]                # or type your own half width in pc
-res   = GMM.run_gmm(clean, distance_lit_pc=341.0, half_width_pc=hw, optimizer="converged")
-print(res.k, res.summary["n_members"])                                # chosen K, members
-
-kin = KIN.compute_kinematics(res.members, mode="precision", max_frac=0.05)
-KIN.save_kinematics(kin, "UPK545", out_dir="starnest_output")           # CSV files (index=False)
-
-imf = IMF.compute_imf(masses)                                         # masses: array in Msun
-print(imf.chi2)                                                       # reduced chi^2 per model
-```
-
-Stage 2-3 functions (`apply_extinction`, `get_parsec`, `fit_quality`) are in `starnest.extinction_isochrone`; without the local grid they need internet access. Install from a clone with `pip install -e ".[api]"`: the web page and its assets are read from the repository folder (set `STARNEST_ROOT` to use another folder).
-
-## 7. Limitations and assumptions
+## 12. Limitations and validation
 
 - The membership is a three-dimensional Gaussian mixture; with a wide distance window the member list can contain field stars. Always inspect the distance distribution of the members.
 - The IRSA E(B-V) is the total dust along the line of sight: an upper limit for the cluster. The optional factor that scales it to the cluster distance assumes a smooth layer and can be wrong by a factor of 2 to 3.
@@ -442,7 +753,63 @@ These runs used the EDR3 passbands of CMD 3.8 for both releases and the code bef
 
 Until a gate with pre-registered systematic floors passes, treat DR4 results as experimental and compare DR3 and DR4 outputs on the same members before drawing astrophysical conclusions.
 
-## 8. Team
+---
+
+## 13. Repository layout
+
+```
+starnest/                       Python package (pyproject.toml); no UI code, every module can be imported on its own
+  api.py                          FastAPI back end: per-visitor sessions, upload, routes
+  schemas.py                      Pydantic request models (HTTP 400 naming the bad fields)
+  gmm.py                          Stage 1: quality cuts, GMM membership, reliability diagnostics
+  gaia_release.py                 Reads Gaia DR3 (VizieR) and DR4 (Gaia Archive) CSVs; maps them to the column names above
+  extinction_isochrone.py         Stages 2-3: IRSA extinction, PARSEC isochrone, fit quality, likelihood fit
+  ext_law.py                      Colour-dependent Gaia extinction A_G, A_BP, A_RP per A_V (fitted to CMD 3.9)
+  parsec_grid.py                  Local PARSEC grid: read, bilinear interpolation, A_V shift
+  build_grid.py                   One-off download of that grid from CMD 3.9 (one grid per photometric system)
+  kinematics.py                   Stage 4: 3-D map, proper-motion vectors, velocities
+  imf.py                          Stage 5: mass function and model comparison
+  stars.py                        Star types, masses, completeness mass, total mass: rules shared by app, batch and single files
+  paper_figures.py                Figures for MNRAS and the AAS journals
+  steps/                          One file per processing step with run() and a terminal command (section 5)
+  binaries.py, dynamics.py        Binary-aware masses; mass segregation, tidal radius, relaxation time, orbit
+  cli.py, report.py               Batch runner; figure export and one-page report
+standalone/                     The same steps as single files that need nothing else (generated, section 5)
+tools/build_standalone.py       Makes standalone/ from starnest/steps/
+index.html                      Web page (markup)
+assets/                         css/styles.css; js/plot-tools.js (spacing of toolbar, title and legend, picture download); js/app.js (page logic, plots, in-browser fallback engine); js/panels.js (Python-only panels); js/release.js (Gaia DR3 / DR4: release selector, badge, warnings, DR4 cuts, Archive-column aliases for the in-browser engine);
+                                js/footer.js (footer, citation modal); js/tailwind-config.js
+images/team/                    Team photos (file name = member name)
+streamlit_app/                  Streamlit Community Cloud entry point, bridge and its requirements
+tests/                          pytest suite (runs offline)
+phase4_kit/, phase6_kit/        Pre-registered DR3-against-DR4 validation scripts and diagnostics (section 12); not needed to run the app
+examples/                       Batch config, literature table template, verify.py (section 7.3)
+.github/workflows/ci.yml        pytest + ruff on every push
+pyproject.toml                  Package metadata and dependencies (extras: api, orbit, dust, dev); ruff and pytest settings
+requirements.txt                `-e .[api]`: the same dependencies, for tools that look for this file name
+CITATION.cff, .zenodo.json      Citation metadata (GitHub "Cite this repository") and Zenodo archive metadata
+CHANGELOG.md                    Release notes (2.2.0, 1.1.0, 1.0.0)
+SECURITY.md                     Security policy (GitHub shows it under the Security tab and next to the README)
+LICENSE                         MIT licence
+```
+
+---
+
+## 14. Tests and style
+
+```
+pip install -e ".[api]" pytest ruff
+pytest -q          # offline; galpy tests skip when galpy is absent
+ruff check .
+```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs both on every push.
+
+What the tests cover, among others: the single files give the same members, masses, slope, total mass, velocities and dynamics as the web routes; the files of `standalone/` are up to date (`python tools/build_standalone.py --check`); the figures have the width, letter size, line width and embedded fonts of section 6.
+
+---
+
+## 15. Team
 
 | Member | Role |
 |---|---|
@@ -453,13 +820,13 @@ Until a gate with pre-registered systematic floors passes, treat DR4 results as 
 | Monu | Researcher, M.Sc. Physics, Dept. of Physics and Astrophysics (University of Delhi) |
 | Shruti Prasad | Researcher, Int. PhD Physics, IISc Bengaluru |
 
-## 9. How to cite
+## 16. How to cite
 
 **Software.** Use `CITATION.cff` (GitHub shows a "Cite this repository" button). A Zenodo DOI is added to it after the first archived release (`.zenodo.json` holds the Zenodo metadata).
 
 **Paper.** Our photometric and kinematic study of six open clusters (Haffner 14, Melotte 111, NGC 2910, Ruprecht 147, UBC 52, UPK 545) is in preparation and has no journal reference or DOI yet. It is listed under `references` in `CITATION.cff` as an unpublished working paper and is not the preferred citation. When it is published, move it to `preferred-citation`.
 
-**Data and models.** Cite the data and model papers of the stages you use (section 10): Gaia [1-5], PARSEC [10-12], the dust map [7-8] and the cluster reference COCD [20].
+**Data and models.** Cite the data and model papers of the stages you use (section 17): Gaia [1-5], PARSEC [10-12], the dust map [7-8] and the cluster reference COCD [20].
 
 ### Relation to Almeida et al. (2023)
 
@@ -477,7 +844,7 @@ The binary-aware mass method (`binaries.py`) is **inspired by** Almeida, Monteir
 
 Results from StarNest are therefore not expected to reproduce numbers published with the OCMass app, and should not be presented as such.
 
-## 10. References
+## 17. References
 
 1. Gaia Collaboration, Prusti T. et al., 2016, A&A 595, A1 (the Gaia mission).
 2. Gaia Collaboration, Vallenari A. et al., 2023, A&A 674, A1 (Gaia DR3).
@@ -491,7 +858,7 @@ Results from StarNest are therefore not expected to reproduce numbers published 
 10. Bressan A. et al., 2012, MNRAS 427, 127 (PARSEC).
 11. Chen Y. et al., 2014, MNRAS 444, 2525; Tang J. et al., 2014, MNRAS 445, 4287; Chen Y. et al., 2015, MNRAS 452, 1068; Marigo P. et al., 2017, ApJ 835, 77 (PARSEC extensions).
 12. Chen Y. et al., 2019, A&A 632, A105 (YBC bolometric corrections).
-13. Almeida A., Monteiro H., Dias W. S., 2023, MNRAS 525, 2315 (arXiv:2307.15182), "Revisiting the mass of open clusters with Gaia data" (the OCMass method and web app, https://ocmass.streamlit.app). StarNest is inspired by, not a replication of, this method (section 9).
+13. Almeida A., Monteiro H., Dias W. S., 2023, MNRAS 525, 2315 (arXiv:2307.15182), "Revisiting the mass of open clusters with Gaia data" (the OCMass method and web app, https://ocmass.streamlit.app). StarNest is inspired by, not a replication of, this method (section 16).
 14. Dempster A. P., Laird N. M., Rubin D. B., 1977, JRSS B 39, 1 (EM algorithm); Schwarz G., 1978, Ann. Statist. 6, 461 (BIC); Pedregosa F. et al., 2011, JMLR 12, 2825 (scikit-learn).
 15. Salpeter E. E., 1955, ApJ 121, 161; Kroupa P., 2001, MNRAS 322, 231; Chabrier G., 2003, PASP 115, 763 (initial mass functions).
 16. ESA, 1997, The Hipparcos and Tycho Catalogues, ESA SP-1200 (ICRS to Galactic rotation matrix).
@@ -503,139 +870,3 @@ Results from StarNest are therefore not expected to reproduce numbers published 
 22. Bonifacio P., Monai S., Beers T. C., 2000, AJ 120, 2065 (dust in front of a source from the total SFD column, h = 125 pc).
 23. Green G. M. et al., 2019, ApJ 887, 93 (Bayestar19 three-dimensional dust map).
 24. Alonso-Santiago J. et al., 2021, A&A 656, A149 (Stock 2: reddening, age and [Fe/H] from spectroscopy).
-
----
-
-## 11. Run the app on your own machine
-
-Use this guide if the hosted app is unavailable or too slow. It runs **on your own computer**, but the page still downloads its display libraries (Tailwind, Plotly, GSAP, fonts) from the internet, and stages 2-3 contact IRSA and CMD, so an internet connection is needed for those. GMM, kinematics and the mass function run entirely on your machine.
-
-### 11.1 Requirements
-
-| Item | Needed |
-|---|---|
-| Python | 3.10 or newer (CI runs 3.10 and 3.12; developed with 3.13) |
-| Packages | declared in `pyproject.toml`; installed by `pip install -e ".[api]"` |
-| Browser | Any current Chrome, Edge, Firefox or Safari |
-| Data | your Gaia CSV (section 3.0) |
-
-### 11.2 Install (once)
-
-**Linux / macOS**
-
-```bash
-git clone https://github.com/NIKHILKAUSHIK9/StarNest.git
-cd StarNest
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[api]"
-```
-
-**Windows (PowerShell)**
-
-```powershell
-git clone https://github.com/NIKHILKAUSHIK9/StarNest.git
-cd StarNest
-py -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install -e ".[api]"
-```
-
-No git? Download the repository as a ZIP from GitHub, extract it, and open a terminal in the extracted folder.
-
-### 11.3 Start the app
-
-```bash
-uvicorn starnest.api:app --port 8000
-```
-
-Then open **http://localhost:8000** in your browser. The badge at the bottom of the page must read **"Engine: Python backend (PARSEC + IRSA)"**. Stop the app with `Ctrl + C`.
-
-### 11.4 Workflow in the browser
-
-| Step | Tab | Action | Result |
-|---|---|---|---|
-| 1 | GMM | Upload the CSV, set the quality cuts, `Dist_Lit` and `Half_Width`, press **Run GMM Analysis** | members, K, BIC table, sky / proper-motion / parallax plots |
-| 2 | GMM | **Download Filtered Members CSV** (optional) | table with `PMemb`, star type, `M_G_corr`, `bp_rp_corr` |
-| 3 | Isochrone | Enter `logAge`, `[M/H]`, E(B-V) mode and extinction handling, run | IRSA E(B-V), PARSEC isochrone, CMD overlay, fit quality |
-| 4 | Kinematics | Pick the 3-D mode and frame | 3-D map and proper-motion vectors |
-| 5 | IMF | Set mass range, bins and `fit_min_logM` | mass function with Salpeter, Kroupa, Chabrier and reduced chi^2 |
-
-A browser refresh keeps the typed values, the open tab and, as long as the server still holds the session, the member list and the main plots; the extra panels need their button again. **Start over** clears everything.
-
-The workflow tracker on the Isochrone tab shows each network step (IRSA, PARSEC) in green or red with the server's message.
-
-### 11.5 Other ways to start
-
-| Goal | Command | Notes |
-|---|---|---|
-| Different port | `uvicorn starnest.api:app --port 8010` | open `http://localhost:8010` |
-| Auto-reload while editing code | `uvicorn starnest.api:app --reload` | development only |
-| Streamlit front end on your machine | `pip install -r streamlit_app/requirements.txt` then `streamlit run streamlit_app/streamlit_app.py` | same page, backend runs inside Streamlit |
-| Page only, no server | open `index.html` in the browser | GMM, kinematics and IMF run in the browser; IRSA and PARSEC are unavailable (badge: "Engine: in-browser") |
-| Use the back end with a page opened from a file | start `uvicorn starnest.api:app --port 8000`, then open `index.html` | the page finds `http://localhost:8000/api` by itself |
-
-### 11.6 Troubleshooting
-
-| Symptom | Cause | Fix |
-|---|---|---|
-| `ModuleNotFoundError` | Packages not installed or the virtual environment is not active | activate `.venv`, run `pip install -e ".[api]"` |
-| `Address already in use` | Port 8000 is taken | use `--port 8010` |
-| Badge says "in-browser" | Back end not reachable | check the terminal for errors; open `http://localhost:8000/api/health` (should return JSON) |
-| Page looks unstyled or plots are missing | No internet for the CDN libraries | connect to the internet and reload |
-| IRSA or PARSEC step red, "connect timeout" | Network, proxy or IPv6 problem | set an environment variable before starting: `STARNEST_NO_PROXY=1` (ignore the system proxy), `STARNEST_PROXY=http://host:port` (force a proxy) or `STARNEST_IPV4_ONLY=1`; on Windows PowerShell use `$env:STARNEST_NO_PROXY="1"` |
-| PARSEC error "did not return an output file" | CMD server busy or rejected the parameters | read the message in the tracker; check `logAge` (6.6 to 10.13) and `[M/H]`; retry after a minute |
-| "Missing required columns" | The CSV lacks columns from section 3.0 | export all of them from VizieR |
-| Upload refused | File larger than 50 MB | raise `MAX_UPLOAD_MB` in `starnest/api.py` |
-
-### 11.7 Output files
-
-Downloads from the page are saved by your browser. The Python helpers (`save_members`, `save_kinematics`, `save_imf`, `save_outputs`) write to `./starnest_output/` (set by `OUT_DIR` in each module), always without the row index.
-
-## 12. Local PARSEC grid, batch runs and tests
-
-### 12.1 Local PARSEC grid (no CMD request at run time)
-
-```
-python -m starnest.build_grid   # once, needs internet: 11 CMD requests (+3 checks), resumable with --resume
-```
-
-Writes `data/parsec_grid.parquet`: logAge 6.6-10.1 (step 0.05) x [M/H] -0.5..+0.5 (step 0.1), A_V = 0, Gaia EDR3 (= DR3) Vega system. For DR4 files build a second grid with `python -m starnest.build_grid --photsys gaiaDR4` (`data/parsec_grid_gaiaDR4.parquet`); a grid of one system never serves the other, and without a matching grid CMD is asked. `get_parsec()` then blends the 4 surrounding isochrones bilinearly (per evolutionary phase, equal normalised arc length in the HR diagram) and applies A_V analytically with the A_band/A_V coefficients **measured from CMD at build time** (stored in the file). These are one value per band, taken from the hot main sequence at logAge 8, whereas CMD varies them with temperature, so a reddened grid isochrone is too faint at the cool end (by up to about 0.4 mag in G per magnitude of A_V for M dwarfs): use `STARNEST_PARSEC_SOURCE=cmd` unless A_V is small. The reddening self-check is kept, but for a grid isochrone it only tests that the shift lands in the expected range: it is not independent. The build also compares the interpolation with three off-grid CMD isochrones and stores the errors in the file (`interp_check`).
-
-| Setting | Values | Effect |
-|---|---|---|
-| `STARNEST_PARSEC_SOURCE` | `auto` (default), `grid`, `cmd` | `auto`: grid if it covers (logAge, [M/H]), else CMD; `grid`: never contact CMD; `cmd`: ignore the grid |
-| `STARNEST_PARSEC_GRID` | path | `gaiaEDR3` grid file (default `data/parsec_grid.parquet`); the DR4 grid is looked for next to it with the suffix `_gaiaDR4` |
-| `STARNEST_ALLOW_MOCK_GRID` | `1` | tests only: a grid whose metadata says `source: MOCK` is refused otherwise |
-
-`.gitignore` keeps `data/` out of the repository except the two grid files, so you can commit the finished grid (needed if the Streamlit app should not call CMD).
-
-### 12.2 Batch runs
-
-```
-pip install -e ".[api]"
-python -m starnest run config.yaml [--out DIR] [--only NAME ...]
-```
-
-`config.yaml` has `output_dir`, `steps`, `defaults` (one dict per step: gmm, cmd, imf, binaries, velocities, dynamics, isofit) and `clusters` (name, csv, optional per-step overrides). See `examples/config.example.yaml`. Per cluster it writes the member / extinction / isochrone / IMF / binary CSVs (`index=False`), PDF + PNG figures and `<name>_report.pdf` (one A4 page, warnings included). Per run it writes `summary.csv` (N, d, E(B-V), logAge, Gamma, sigma_Gamma, MSR, v_out, sigma_1D plus status, isochrone source, isochrone passbands (`photsys`), warnings) and `run_manifest.json` (parameters, package versions, SHA-256 of every input and of the grid). The CLI calls the same FastAPI app in-process, so its numbers are the web page's numbers. Exit code 0 = all ok, 1 = a cluster or step failed (others still written), 2 = config error.
-
-### 12.3 Tests and style
-
-```
-pip install -e ".[api]" pytest ruff
-pytest -q          # offline; galpy tests skip when galpy is absent
-ruff check .
-```
-
-GitHub Actions (`.github/workflows/ci.yml`) runs both on every push.
-
-### 12.4 Examples and cross-verification against the literature
-
-`examples/` holds the batch config template, a literature-table template and `verify.py`. No expected outputs are committed: age, E(B-V), masses and the mass-function slope depend on the isochrone, so they are only meaningful when produced with the real PARSEC grid (section 12.1) on your machine. See `examples/README.md` for the run order.
-
-```
-python -m starnest run my_config.yaml --out starnest_output
-python examples/verify.py starnest_output/summary.csv my_literature_table.csv
-```
-
-`verify.py` compares your run with a literature table **you** supply (it never uses StarNest's own earlier output as the reference), using tolerances fixed in the `GLOBAL CONFIGURATION` block at the top of the script; it exits 1 if any checked value is outside its tolerance or missing.

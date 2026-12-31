@@ -25,6 +25,8 @@ from matplotlib.figure import Figure
 from . import extinction_isochrone as EXT
 from . import gmm as GMM
 from . import imf as IMF
+from . import kinematics as KIN
+from . import paper_figures as PF
 
 # ===================== GLOBAL CONFIGURATION =====================
 FIGURE_FORMATS = ('pdf', 'png')           # formats written for every figure
@@ -37,6 +39,8 @@ SUMMARY_FIELDS = (('N members', 'N', '{:d}'), ('d (pc)', 'd', '{:.1f}'), ('E(B-V
                   ('Gamma', 'Gamma', '{:+.2f}'), ('sigma_Gamma', 'sigma_Gamma', '{:.2f}'), ('MSR', 'MSR', '{:.2f}'), ('v_out (km/s)', 'v_out', '{:+.2f}'),
                   ('sigma_1D (km/s)', 'sigma_1D', '{:.2f}'))
 WARNING_COLOUR = '#b00020'
+PAPER_NAMES = {'plot-ra-dec': 'sky', 'plot-vpd': 'proper_motion', 'plot-gmm-plx': 'parallax', 'plot-gmm-cmd-mem': 'cmd_members', 'plot-cmd-iso': 'cmd_isochrone', 'plot-imf': 'mass_function',
+               'dyn-msr': 'mass_segregation', 'plot-2d-quiver': 'motion_vectors', 'plot-3d': '3d'}     # figures for a journal
 # =================================================================
 
 
@@ -93,6 +97,22 @@ def export_figure(fig: Figure, base_path: str, formats=FIGURE_FORMATS, dpi: int 
 
 def export_all(figs: dict, out_dir: str, prefix: str, formats=FIGURE_FORMATS) -> list:
     return [p for k, f in figs.items() for p in export_figure(f, os.path.join(out_dir, f'{prefix}_{k}'), formats)]
+
+
+def export_paper(bundle: dict, out_dir: str, prefix: str, plx_zp: float = 0.0, journal: str = PF.PAPER_JOURNAL, width: str = PF.PAPER_WIDTH, formats=('pdf',)) -> list:
+    """The same results as figures for a journal (paper_figures.py): <prefix>_<figure>_<journal>.<format>. Steps that did not run are left out."""
+    figs, res, df, iso = {}, bundle.get('gmm_res'), bundle.get('analysis_df'), bundle.get('iso')
+    if res is not None:
+        figs.update(PF.membership_traces(res.members, res.non_members))
+    if df is not None and iso is not None:
+        figs['plot-cmd-iso'] = PF.cmd_traces(df, EXT.iso_for_plot(iso), str(bundle.get('iso_label') or 'PARSEC'), bool(bundle.get('reddened')))
+    if bundle.get('imf_res') is not None:
+        figs['plot-imf'] = PF.imf_traces(bundle['imf_res'])
+    if bundle.get('msr'):
+        figs['dyn-msr'] = PF.msr_traces(bundle['msr'])
+    if df is not None:
+        figs.update(PF.motion_traces(KIN.compute_kinematics(df.assign(Plx=df['Plx'] - plx_zp))))
+    return [p for k, (t, lay) in figs.items() for p in PF.save(k, t, lay, os.path.join(out_dir, f"{prefix}_{PAPER_NAMES[k]}_{journal}"), journal, width, formats)]
 
 
 def _raster(fig: Figure, dpi: int) -> np.ndarray:

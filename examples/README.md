@@ -10,7 +10,7 @@ What is here, and what is deliberately not.
 
 **No catalogues and no expected outputs are committed.**
 
-- Gaia cone-search CSVs are tens of MB; the repository keeps `data/` out of git. Download each cluster as described in the main README, section 3.0.
+- Gaia cone-search CSVs are tens of MB; the repository keeps `data/` out of git. Download each cluster as described in the main README, section 9.1.
 - Age, E(B-V), masses, the mass-function slope and the binary-corrected masses depend on the PARSEC isochrone. They are only meaningful from a run with the real grid (`python -m starnest.build_grid`, main README, "Local PARSEC grid") or a live CMD request. A run on a mock grid is refused by default and, if forced, is flagged in `summary.csv`.
 - Expected outputs are therefore added only from such a run, together with the `run_manifest.json` that produced them (parameters, package versions, input SHA-256), so a reader can see where each number came from.
 
@@ -24,4 +24,4 @@ What is here, and what is deliberately not.
 
 `verify.py` exit codes: 0 = nothing failed, 1 = at least one value is outside its tolerance or missing, 2 = unusable input.
 
-What it checks, and why not more: the number of members (N), the distance (d), E(B-V), and the median proper motion and parallax of the members. `logAge` is not checked because it is your own input. The IRSA/SFD E(B-V) is the total dust along the line of sight, so for a nearby cluster it can legitimately exceed the literature value and fail the check; that is a real limitation of the method, not a bug (main README, section 7).
+What it checks, and why not more: the number of members (N), the distance (d), E(B-V), and the median proper motion and parallax of the members. `logAge` is not checked because it is your own input. The IRSA/SFD E(B-V) is the total dust along the line of sight, so for a nearby cluster it can legitimately exceed the literature value and fail the check; that is a real limitation of the method, not a bug (main README, section 12).

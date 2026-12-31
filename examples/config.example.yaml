@@ -11,6 +11,6 @@ defaults:
   isofit: {dust_source: sfd}
 clusters:
   - name: UPK_545
-    csv: UPK_545_raw.csv          # Gaia DR3 VizieR cone-search CSV (see README section 3.0); path relative to this file
+    csv: UPK_545_raw.csv          # Gaia DR3 VizieR cone-search CSV (see README section 9.1); path relative to this file
     gmm: {distance_lit: 325, half_width: 150}
     cmd: {age: 8.2, metallicity: 0.0}

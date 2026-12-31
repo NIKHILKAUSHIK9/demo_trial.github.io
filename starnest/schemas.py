@@ -30,6 +30,7 @@ IMF_METHODS = ('mle', 'binned')                         # imf.METHOD
 PLX_MODES = ('star', 'cluster')                         # kinematics.VEL_PLX_MODE
 PHOTSYS = ('auto', 'gaiaEDR3', 'gaiaDR4')               # /compute-cmd isochrone passbands (extinction_isochrone.PHOTSYSTEMS)
 DUST_SOURCES = ('sfd', 'bayestar', 'free')              # extinction_isochrone.DUST_SOURCE
+PAPER_TRACES_MAX = 40                                   # series per figure in /paper-figure
 # =================================================================
 
 
@@ -145,3 +146,13 @@ class IsoFitReq(_Req):
     dust_source: Optional[Literal['sfd', 'bayestar', 'free']] = None
     fit_binaries: Optional[bool] = None
     dm_prior_sigma: Optional[float] = Field(None, gt=0, le=5)      # mag; default 0.05 (parallax-anchored). Use ~1.0 to let the CMD set the distance
+
+
+class PaperFigureReq(_Req):
+    """/paper-figure: one plot of the page, drawn for a journal (paper_figures.draw)."""
+    figure: str = Field(max_length=40)                                       # id of the plot, e.g. 'plot-cmd-iso'
+    traces: list[dict] = Field(min_length=1, max_length=PAPER_TRACES_MAX)    # the series that are visible on the page
+    layout: dict = Field(default_factory=dict)                               # axis titles, ranges, camera
+    journal: Literal['mnras', 'apj'] = 'mnras'
+    width: Literal['single', 'double'] = 'single'
+    format: Literal['pdf', 'eps', 'tiff', 'png'] = 'pdf'

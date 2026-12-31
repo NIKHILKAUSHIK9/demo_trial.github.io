@@ -114,3 +114,20 @@ def test_failed_step_is_recorded_and_downstream_skipped(env):
 def test_only_filter(env):
     d, csv = env
     assert cli.run(_cfg(d, csv), out_dir=str(d / 'out3'), only=['nope']) == 2
+
+
+def test_journal_figures_from_the_config(env):
+    """paper_figures: {journal, width, formats} writes figures for a journal beside the usual ones; a wrong journal is a config error."""
+    import yaml
+    d, csv = env
+    p = _cfg(d, csv)
+    c = yaml.safe_load(open(p)); c['output_dir'] = str(d / 'out_paper'); c['paper_figures'] = dict(journal='apj', formats=['pdf', 'eps'])
+    q = d / 'cfg_paper.yaml'; q.write_text(yaml.safe_dump(c))
+    assert cli.run(str(q), argv=['x']) == 0
+    names = {f.name for f in (d / 'out_paper' / 'SYN_1').iterdir()}
+    for k in ('sky', 'proper_motion', 'parallax', 'cmd_members', 'cmd_isochrone', 'mass_function', 'mass_segregation', 'motion_vectors', '3d'):
+        assert {f'SYN_1_{k}_apj.pdf', f'SYN_1_{k}_apj.eps'} <= names, k
+    assert 'SYN_1_cmd.pdf' in names                                                        # the usual figures are still there
+    c['paper_figures'] = dict(journal='nature'); q.write_text(yaml.safe_dump(c))
+    with pytest.raises(cli.ConfigError):
+        cli.load_config(str(q))

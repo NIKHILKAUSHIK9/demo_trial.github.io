@@ -153,6 +153,13 @@ input[type=range]::-webkit-slider-thumb:hover {
 .plot-dl-menu button b { display: block; font-weight: 600; }
 .plot-dl-menu button span { font-size: 11px; color: #9ca3af; }
 .plot-dl-menu button:hover, .plot-dl-menu button:focus-visible { background: rgba(0, 212, 255, 0.15); outline: none; }
+.plot-dl-menu button:focus-visible { box-shadow: 0 0 0 2px rgba(0, 212, 255, 0.7); }
+.plot-dl-head { padding: 6px 10px 4px; font-size: 11px; font-weight: 600; color: #9ca3af; }
+.plot-dl-row { display: flex; gap: 4px; padding: 2px 4px; }
+.plot-dl-row button { flex: 1 1 0; text-align: center; padding: 6px 8px; border: 1px solid rgba(255, 255, 255, 0.14); white-space: nowrap; }
+.plot-dl-row button[aria-pressed="true"] { background: rgba(0, 212, 255, 0.22); border-color: #00d4ff; }
+.plot-dl-row button:disabled { opacity: 0.45; cursor: not-allowed; }
+.plot-dl-note { margin: 4px 0 6px; padding: 0 8px; max-width: 300px; font-size: 11px; line-height: 1.4; color: #9ca3af; }
 
 /* ---- Team tiles: smooth hover (photo zoom + glowing animated border + slight enlargement) ---- */
 @property --sn-angle { syntax: '<angle>'; initial-value: 0deg; inherits: false; }

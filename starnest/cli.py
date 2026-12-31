@@ -20,6 +20,7 @@ EXAMPLE config.yaml
     gmm:  {ruwe_max: 1.6, cutoff: 0.5}
     cmd:  {ebv_mode: irsa_table, allow_network: true, iso_extinction: reddened, photsys: auto}
     imf:  {method: mle}
+  paper_figures: {journal: mnras, width: single, formats: [pdf, eps]}     # optional: figures ready for a journal (mnras | apj)
   clusters:
     - name: UPK_545
       csv: examples/UPK_545_raw.csv
@@ -82,7 +83,7 @@ def load_config(path: str) -> dict:
         raise ConfigError(f'cannot read {path}: {e}')
     if not isinstance(cfg, dict) or not isinstance(cfg.get('clusters'), list) or not cfg['clusters']:
         raise ConfigError("config needs a non-empty 'clusters:' list")
-    unknown = set(cfg) - {'output_dir', 'steps', 'defaults', 'clusters'}
+    unknown = set(cfg) - {'output_dir', 'steps', 'defaults', 'clusters', 'paper_figures'}
     if unknown:
         raise ConfigError(f'unknown top-level keys: {sorted(unknown)}')
     steps = cfg.get('steps') or list(STEPS)
@@ -93,6 +94,12 @@ def load_config(path: str) -> dict:
     defaults = cfg.get('defaults') or {}
     if set(defaults) - set(STEPS):
         raise ConfigError(f'defaults may only contain step dicts {list(STEPS)}; got {sorted(set(defaults) - set(STEPS))}')
+    paper = cfg.get('paper_figures') or None
+    if paper is not None:
+        from . import paper_figures as PF
+        paper = {**dict(journal=PF.PAPER_JOURNAL, width=PF.PAPER_WIDTH, formats=['pdf']), **(paper if isinstance(paper, dict) else {'journal': str(paper)})}
+        if set(paper) != {'journal', 'width', 'formats'} or paper['journal'] not in PF.JOURNALS or paper['width'] not in ('single', 'double') or not set(paper['formats']) <= set(PF.PAPER_FORMATS):
+            raise ConfigError(f"paper_figures: journal {tuple(PF.JOURNALS)}, width single | double, formats from {PF.PAPER_FORMATS} (got {paper})")
     base, seen = os.path.dirname(os.path.abspath(path)), set()
     for c in cfg['clusters']:
         if not isinstance(c, dict) or not c.get('name') or not c.get('csv'):
@@ -115,7 +122,7 @@ def load_config(path: str) -> dict:
         merged = {s: {**(defaults.get(s) or {}), **(c.get(s) or {})} for s in STEPS}
         if 'cmd' in cfg['steps'] and merged['cmd'].get('age') is None:
             raise ConfigError(f"cluster {c['name']}: cmd.age (log10 age/yr) is required for the isochrone step")
-        c['params'] = merged
+        c['params'], c['paper'] = merged, paper
     cfg['output_dir_resolved'] = os.path.abspath(cfg.get('output_dir') or DEFAULT_OUT_DIR)
     return cfg
 
@@ -224,11 +231,14 @@ def run_cluster(client, api, c: dict, steps: list, out_root: str) -> dict:
     if WRITE_FIGURES or WRITE_REPORT:
         from . import report
         bundle = dict(name=c['name'], gmm_res=st.get('gmm_res'), analysis_df=(st.get('analysis') or {}).get('df'), iso=st.get('iso'), reddened=meta.get('plot_space') == 'reddened',
-                      imf_res=st.get('imf_res'), mf_kind=(res.get('imf') or {}).get('imf', {}).get('mf_kind', 'Mass Function'), msr=dyn.get('msr'))
+                      imf_res=st.get('imf_res'), mf_kind=(res.get('imf') or {}).get('imf', {}).get('mf_kind', 'Mass Function'), msr=dyn.get('msr'),
+                      iso_label=f"PARSEC (logAge = {age}, [M/H] = {c['params']['cmd'].get('metallicity') or 0.0})")
         try:
             figs, skipped = report.collect_figures(bundle)
             if WRITE_FIGURES:
                 files += report.export_all(figs, out_dir, c['slug'])
+            if c.get('paper'):
+                files += report.export_paper(bundle, out_dir, c['slug'], (st.get('ext') or {}).get('plx_zp') or 0.0, **c['paper'])
             if WRITE_REPORT:
                 prov = f"isochrone: {parsec.get('service', 'n/a')} ({row['isochrone_source']}); logAge {age}; input {fname}"
                 files.append(report.one_page_report(os.path.join(out_dir, f"{c['slug']}_report.pdf"), c['name'], row, figs, skipped, warnings, prov))

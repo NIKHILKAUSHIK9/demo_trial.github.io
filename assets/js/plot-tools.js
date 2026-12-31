@@ -2,7 +2,7 @@
    TERMINOLOGY: toolbar = the row of small icons Plotly puts on a plot (zoom, pan, ...); one row = title and toolbar share the first line;
    legend below = under the x-axis title instead of beside the plot; paper version = same plot on white with darker colours.
    WORKFLOW: 1) draw() measures the box and calls arrange(); 2) arrange() gives toolbar, title and legend their own space; 3) the download button opens a small
-   menu; 4) exportFigure() copies the plot as it is on screen (zoom included) on a dark or white background; 5) Plotly.toImage makes the file.
+   menu; 4) for a journal the visible series go to the Python engine (paper_figures.py), which returns PDF, EPS, TIFF or PNG; 5) else exportFigure() copies the plot as it is on screen (zoom included) on a dark or white background and Plotly.toImage makes the file.
    Loaded before app.js. Needs Plotly at call time only. */
 (function (root) {
   // ===================== GLOBAL CONFIGURATION =====================
@@ -11,6 +11,9 @@
     CHAR_W: 0.56,                             // mean character width / font size
     LEGEND_MAX_FRAC: 1 / 3,                   // a legend wider than this share of the plot goes below it
     NARROW_PX: 620,                           // on narrower plots the legend always goes below
+    JOURNALS: { mnras: { label: 'MNRAS', single: 84, double: 178 }, apj: { label: 'ApJ / AAS', single: 85, double: 180 } },     // figure widths in mm, same as paper_figures.py
+    JOURNAL_FORMATS: [['pdf', 'PDF', 'vector'], ['eps', 'EPS', 'vector'], ['tiff', 'TIFF', '800 dpi'], ['png', 'PNG', '600 dpi']],
+    JOURNAL_NOTE: { mnras: 'MNRAS takes PDF, EPS and TIFF. PNG is for drafts.', apj: 'AAS journals prefer PDF or EPS; TIFF and PNG are accepted.' },
     PNG_MIN_WIDTH: 2400, PNG_SCALE: [3, 8],   // picture width in pixels (enough for a full page at 300 dpi), limits of the enlargement
     DARK_BG: '#050810', PAPER_INK: '#111827', PAPER_GRID: '#e5e7eb', PAPER_AXIS: '#374151',
     MIN_CONTRAST: 3,                          // colours of points and lines on white: at least this contrast
@@ -133,11 +136,47 @@
     try {
       const url = await root.Plotly.toImage(exportFigure(gd, white), { format, width: w, height: h, scale }), cut = url.indexOf(','), head = url.slice(0, cut), body = url.slice(cut + 1);
       const bytes = /;base64$/.test(head) ? Uint8Array.from(atob(body), ch => ch.charCodeAt(0)) : decodeURIComponent(body);
-      const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([bytes], { type: format === 'svg' ? 'image/svg+xml' : 'image/png' })); a.download = name;
-      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      giveFile(new Blob([bytes], { type: format === 'svg' ? 'image/svg+xml' : 'image/png' }), name);
       say(`Saved ${name}`, 'success');
     } catch (e) { say(`The picture could not be made: ${e.message || e}`, 'error'); }
   }
+  // ---------- 4. figure for a journal, drawn by the Python engine ----------
+  const paper = { journal: 'mnras', width: 'single' };
+  try { Object.assign(paper, JSON.parse(localStorage.getItem('sn_paper') || '{}')); } catch (e) { /* no storage in this frame */ }
+  if (!CFG.JOURNALS[paper.journal]) paper.journal = 'mnras';
+  if (paper.width !== 'double') paper.width = 'single';
+  const keepPaper = () => { try { localStorage.setItem('sn_paper', JSON.stringify(paper)); } catch (e) { /* no storage in this frame */ } };
+  const list = (v) => (v === undefined || v === null ? undefined : Array.from(v, q => (typeof q === 'number' ? (Number.isFinite(q) ? Number(q.toPrecision(8)) : null) : q === null ? null : Number.isFinite(Number(q)) ? Number(q) : null)));
+  function paperRequest(gd, journal, width, format) {      // only what the drawing needs: visible series, axis titles, zoom, viewing direction
+    const text = (t) => (t && typeof t === 'object' ? t.text : t) || '', L = gd.layout || {};
+    const traces = (gd.data || []).filter(t => t.visible !== false && t.visible !== 'legendonly' && ((t.x && t.x.length) || (t.y && t.y.length))).map(t => {
+      const r = { name: t.name || '', type: t.type === 'scattergl' ? 'scatter' : t.type || 'scatter', mode: t.mode, x: list(t.x), y: list(t.y), z: list(t.z) };
+      const m = t.marker || {}; r.marker = { symbol: m.symbol, color: Array.isArray(m.color) ? m.color : undefined };
+      if (t.line && t.line.dash) r.line = { dash: t.line.dash };
+      if (t.error_y && t.error_y.array) r.error_y = { array: list(t.error_y.array), arrayminus: list(t.error_y.arrayminus) };
+      if (t.type === 'histogram') { r.histnorm = t.histnorm; r.xbins = t.xbins; }
+      return r;
+    });
+    const axis = (a) => (a ? { title: text(a.title), type: a.type, autorange: a.autorange, range: a.range, scaleanchor: a.scaleanchor, scaleratio: a.scaleratio } : {});
+    const layout = { xaxis: axis(L.xaxis), yaxis: axis(L.yaxis), shapes: (L.shapes || []).filter(s => s.type === 'line').map(s => ({ type: 'line', y0: s.y0, y1: s.y1 })) };
+    if (L.scene) {
+      const cam = (((gd._fullLayout || {}).scene || {}).camera || L.scene.camera || {}).eye;
+      layout.scene = { xaxis: axis(L.scene.xaxis), yaxis: axis(L.scene.yaxis), zaxis: axis(L.scene.zaxis), camera: cam ? { eye: { x: cam.x, y: cam.y, z: cam.z } } : undefined };
+    }
+    return { figure: gd.id, traces, layout, journal, width, format };
+  }
+  const pythonEngine = () => { try { return localStore.engine === 'python'; } catch (e) { return false; } };
+  const giveFile = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 10000); };
+  async function savePaper(gd, format) {
+    const { journal, width } = paper, name = fileName(gd, true, format).replace(/\.(\w+)$/, `_${journal}_${width === 'single' ? '1col' : '2col'}.$1`);
+    say('Drawing the figure ...', 'info');
+    try {
+      const r = await fetch(API_BASE + '/paper-figure', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(paperRequest(gd, journal, width, format)) });
+      if (!r.ok) { let d = ''; try { d = (await r.json()).detail; } catch (e) { d = 'error ' + r.status; } throw new Error(d); }
+      giveFile(await r.blob(), name); say(`Saved ${name}`, 'success');
+    } catch (e) { say(`The figure could not be made: ${e.message || e}`, 'error'); }
+  }
+
   let menu = null, anchor = null;
   const place = () => {                       // the menu stays under its button while the page scrolls
     if (!menu || !anchor.isConnected) { closeMenu(); return; }
@@ -153,18 +192,41 @@
     const again = menu && menu.dataset.plot === gd.id; closeMenu(); if (again) return;
     if (!hasData(gd)) { say('This plot is still empty: run this step first.', 'warning'); return; }
     menu = document.createElement('div'); menu.className = 'plot-dl-menu'; menu.dataset.plot = gd.id; menu.setAttribute('role', 'menu'); menu.setAttribute('aria-label', 'Download this plot');
-    for (const [label, note, format, white] of [['PNG, white background', 'for papers and slides', 'png', true], ['PNG, dark background', 'as on the screen', 'png', false], ['SVG, white background', 'vector, sharp at any size', 'svg', true]]) {
+    const head = (t) => { const h = document.createElement('div'); h.className = 'plot-dl-head'; h.textContent = t; menu.appendChild(h); };
+    const py = pythonEngine();
+    head('For a journal');
+    const choice = (key, options) => {                     // one row of buttons, one of them is on
+      const row = document.createElement('div'); row.className = 'plot-dl-row'; row.setAttribute('role', 'group');
+      for (const [value, label] of options()) {
+        const b = document.createElement('button'); b.type = 'button'; b.dataset[key] = value; b.textContent = label; b.setAttribute('aria-pressed', String(paper[key] === value));
+        b.addEventListener('click', () => { paper[key] = value; keepPaper(); refresh(); }); row.appendChild(b);
+      }
+      menu.appendChild(row); return () => { const o = Object.fromEntries(options()); for (const b of row.children) { b.setAttribute('aria-pressed', String(paper[key] === b.dataset[key])); b.textContent = o[b.dataset[key]]; } };
+    };
+    const updates = [choice('journal', () => Object.entries(CFG.JOURNALS).map(([k, v]) => [k, v.label])),
+      choice('width', () => [['single', `One column, ${CFG.JOURNALS[paper.journal].single} mm`], ['double', `Page width, ${CFG.JOURNALS[paper.journal].double} mm`]])];
+    const files = document.createElement('div'); files.className = 'plot-dl-row plot-dl-files';
+    for (const [format, label, note] of CFG.JOURNAL_FORMATS) {
+      const b = document.createElement('button'); b.type = 'button'; b.setAttribute('role', 'menuitem'); b.dataset.format = format; b.disabled = !py; b.innerHTML = `<b>${label}</b><span>${note}</span>`;
+      b.addEventListener('click', () => { closeMenu(); savePaper(gd, format); }); files.appendChild(b);
+    }
+    menu.appendChild(files);
+    const note = document.createElement('p'); note.className = 'plot-dl-note'; menu.appendChild(note);
+    const refresh = () => { updates.forEach(f => f()); note.textContent = py ? CFG.JOURNAL_NOTE[paper.journal] : 'Needs the Python engine, which does not answer now. The SVG below is vector too.'; };
+    refresh();
+    head('As on the screen');
+    for (const [label, note, format, white] of [['PNG, white background', 'for slides and notes', 'png', true], ['PNG, dark background', 'same colours as here', 'png', false], ['SVG, white background', 'vector, sharp at any size', 'svg', true]]) {
       const b = document.createElement('button'); b.type = 'button'; b.setAttribute('role', 'menuitem'); b.innerHTML = `<b>${label}</b><span>${note}</span>`;
       b.addEventListener('click', () => { closeMenu(); save(gd, format, white); }); menu.appendChild(b);
     }
     document.body.appendChild(menu);
     anchor = (ev && ev.currentTarget && ev.currentTarget.getBoundingClientRect ? ev.currentTarget : null) || gd.querySelector('.modebar-btn[data-title="Download image"]') || gd;
     place();
-    menu.querySelector('button').focus({ preventScroll: true });
+    (menu.querySelector('.plot-dl-files button:not(:disabled)') || menu.querySelector('button')).focus({ preventScroll: true });
     document.addEventListener('pointerdown', outside, true); document.addEventListener('keydown', onKey, true); root.addEventListener('scroll', place, true);
   }
   const downloadButton = { name: 'Download image', title: 'Download image', icon: { width: 24, height: 24, path: 'M11 2h2v10.2l3.6-3.6L18 10l-6 6-6-6 1.4-1.4 3.6 3.6V2zM3 15h2.4v4.6h13.2V15H21v7H3z' }, click: openMenu };
 
   if (root.addEventListener) { let timer = null; root.addEventListener('resize', () => { clearTimeout(timer); timer = setTimeout(rearrange, 250); }); }
-  root.StarnestPlot = { CFG, arrange, draw, rearrange, exportFigure, inkOnWhite, contrastOnWhite, parseColor, fileName, save, downloadButton };
+  root.StarnestPlot = { CFG, arrange, draw, rearrange, exportFigure, inkOnWhite, contrastOnWhite, parseColor, fileName, save, paperRequest, savePaper, downloadButton };
 })(typeof window !== 'undefined' ? window : globalThis);

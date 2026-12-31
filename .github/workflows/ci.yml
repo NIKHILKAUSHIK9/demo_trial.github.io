@@ -12,6 +12,8 @@ jobs:
         with: { python-version: "3.12" }
       - run: pip install ruff
       - run: ruff check .
+      - name: Single files are up to date with the package
+        run: python tools/build_standalone.py --check
 
   test:
     runs-on: ubuntu-latest

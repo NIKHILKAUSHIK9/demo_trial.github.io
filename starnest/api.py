@@ -44,8 +44,11 @@ from . import extinction_isochrone as EXT
 from . import gmm as GMM
 from . import imf as IMF
 from . import kinematics as KIN
+from . import paper_figures as PF
 from .gaia_release import ReleaseMismatch, gspphot_crosscheck, load_gaia_csv
-from .schemas import (BinariesReq, ComputeCmdReq, DynamicsReq, GmmDiagReq, ImfReq, IsoFitReq, KinematicsReq, RunGmmReq,
+from .stars import (EVOLVED_MIN_LABEL, EVOLVED_TYPES, MASS_QUALITY_OK, MIN_STARS_ISOFIT, PMS_MAX_LOGAGE, approx_mass, best_masses, classify_star, derive_columns,  # noqa: F401
+                    dm_prior_width, dust_prior, isofit_stars, main_sequence_part, measured_mass_limit, ml_mass, provisional_types, total_mass, total_star_number)  # noqa: F401
+from .schemas import (BinariesReq, ComputeCmdReq, DynamicsReq, GmmDiagReq, ImfReq, IsoFitReq, KinematicsReq, PaperFigureReq, RunGmmReq,
                      VelocitiesReq)
 
 # ===================== GLOBAL CONFIGURATION =====================
@@ -54,13 +57,9 @@ ROOT = os.environ.get('STARNEST_ROOT') or os.path.dirname(os.path.dirname(os.pat
 FRONTEND_HTML = os.path.join(ROOT, 'index.html')                                          # served at '/'
 MEMBERS_NAME = 'members_latest.csv'
 AV_PER_EBV = EXT.AV_PER_EBV
-EVOLVED_TYPES = {'White Dwarf', 'Red Giant / Supergiant'}      # masses from L(M)/MS-interp invalid for these
 COMPLETENESS_G50, COMPLETENESS_W = 17.2, 0.65                  # ASSUMED logistic curve: fallback only, used when no measured curve exists (assumed=True)
-MASS_QUALITY_OK = ('isochrone', 'user')                          # MC_Mass_src values whose masses are trusted (approx_ML = crude L(M) fallback)
-EVOLVED_MIN_LABEL = 2                                          # PARSEC label >= 2 = past the main sequence
-PMS_MAX_LOGAGE = 8.7                                           # 0.2 Msun stars reach the main sequence by ~0.5 Gyr: no 'Pre-Main Sequence' label for older clusters
-MIN_STARS_ISOFIT = 15                                          # keep the red dwarfs in the isochrone fit when fewer brighter stars than this remain
 KEEP_ROWS_MAX = 250000
+PAPER_MIME = dict(pdf='application/pdf', eps='application/postscript', tiff='image/tiff', png='image/png')
 SESSION_COOKIE = 'sn_sid'
 SESSION_MAX = 20                                               # sessions kept in memory (oldest idle one is dropped)
 SESSION_TTL_S = 6 * 3600                                       # idle time after which a session is dropped
@@ -160,75 +159,6 @@ def _none(o):
     if isinstance(o, np.bool_):
         return bool(o)
     return o
-
-
-def classify_star(mg: float, bprp0: float) -> str:
-    """Same heuristic thresholds as the front end (classifyStarRow)."""
-    if not (np.isfinite(mg) and np.isfinite(bprp0)):
-        return 'Main Sequence'
-    if mg > 10.0 and bprp0 < 0.6:
-        return 'White Dwarf'
-    if mg < 3.0 and bprp0 > 0.8:
-        return 'Red Giant / Supergiant'
-    if 4.0 < mg < 3.0 * bprp0 + 2.0:
-        return 'Pre-Main Sequence'
-    return 'Main Sequence'
-
-
-def ml_mass(lum: np.ndarray) -> np.ndarray:
-    """Piecewise MS mass-luminosity: L=0.23M^2.3 (<0.43), M^4 (0.43-2), 1.4M^3.5 (>2). Fallback only."""
-    lum = np.asarray(lum, float)
-    out = np.full(lum.shape, np.nan)
-    ok = lum > 0
-    lo, mid, hi = ok & (lum < 0.033), ok & (lum >= 0.033) & (lum < 16), ok & (lum >= 16)
-    out[lo] = (lum[lo] / 0.23) ** (1 / 2.3)
-    out[mid] = lum[mid] ** 0.25
-    out[hi] = (lum[hi] / 1.4) ** (1 / 3.5)
-    return out
-
-
-def approx_mass(mg, color):
-    mbol = mg + (-0.012 - 0.25 * color - 0.15 * color ** 2)
-    return ml_mass(10 ** (0.4 * (4.74 - mbol)))
-
-
-def derive_columns(df: pd.DataFrame, mg_col='M_G_corr', col_col='bp_rp_corr', iso: pd.DataFrame | None = None) -> pd.DataFrame:
-    """Star_Type (+ MC_Mass: isochrone-MS interpolation, else L(M) fallback). User-supplied values are kept."""
-    d = df.copy()
-    mg, c = d[mg_col].to_numpy(float), d[col_col].to_numpy(float)
-    if 'Star_Type' in d and d.get('Star_Type_src', pd.Series(['user'] * len(d))).ne('auto').all() and d['Star_Type'].isin(
-            ['Main Sequence', 'Pre-Main Sequence', 'White Dwarf', 'Red Giant / Supergiant']).all():
-        d['Star_Type_src'] = 'user'
-    else:
-        d['Star_Type'] = [classify_star(a, b) for a, b in zip(mg, c)]
-        d['Star_Type_src'] = 'auto'
-    d['type of stars'] = d['Star_Type']
-    given = next((k for k in ('MC_Mass', 'Mass', 'mass') if k in d.columns), None)
-    if given is not None and not (d.get('MC_Mass_src', pd.Series(['user'] * len(d))) == 'approx_ML').any() \
-            and not (d.get('MC_Mass_src', pd.Series([''] * len(d))) == 'isochrone').any():
-        d['MC_Mass'] = pd.to_numeric(d[given], errors='coerce')
-        d['MC_Mass_src'] = 'user'
-        d['Mass_quality'] = np.where(np.isfinite(d['MC_Mass']), 'ok', 'approx')
-        return d
-    mass = np.full(len(d), np.nan)
-    src = np.array(['approx_ML'] * len(d), dtype=object)
-    lab = np.full(len(d), -1)
-    if iso is not None and len(iso) and 'label' in iso:
-        mass, lab, _ = EXT.isochrone_masses(mg, c, iso)
-        wd = (d['Star_Type'] == 'White Dwarf').to_numpy()                 # a white dwarf is not on the isochrone: its M_G crossing is a red dwarf's
-        mass[wd] = np.nan
-        src[np.isfinite(mass)] = 'isochrone'
-    miss = ~np.isfinite(mass)
-    mass[miss] = approx_mass(mg[miss], c[miss])
-    d['MC_Mass'] = np.round(mass, 4)
-    d['MC_Mass_src'] = src
-    # quality flag: 'ok' = mass read off the PARSEC main sequence; 'approx' = L(M) fallback (outside the isochrone / no isochrone),
-    # which ignores age, metallicity and PMS contraction and is NOT fit for an IMF slope
-    evolved = d['Star_Type'].isin(EVOLVED_TYPES).to_numpy() & (lab < EVOLVED_MIN_LABEL)   # giants are fine once they are read off the giant branch
-    d['Mass_quality'] = np.where(np.isin(src, MASS_QUALITY_OK) & ~evolved, 'ok', 'approx')
-    if iso is not None and len(iso) and 'logAge' in iso and float(iso['logAge'].iloc[0]) > PMS_MAX_LOGAGE and (d['Star_Type_src'] == 'auto').all():
-        d.loc[d['Star_Type'] == 'Pre-Main Sequence', ['Star_Type', 'type of stars']] = 'Main Sequence'   # too old: the colour rule caught ordinary red dwarfs
-    return d
 
 
 def get_rows(name: str) -> pd.DataFrame:
@@ -343,12 +273,7 @@ def run_gmm(req: RunGmmReq):
         is kept AND the value is stamped in column E_BV_used so a downstream reader can tell what was assumed."""
         d = df.copy()
         if ebv_stamp is None:
-            d['M_G_obs'] = d[GMM.COL['gmag']] - dm
-            d['bp_rp_obs'] = d[GMM.COL['color']]
-            d['Star_Type'] = [classify_star(a, b) for a, b in zip(d['M_G_obs'], d['bp_rp_obs'])]   # reddened plane: provisional only
-            d['Star_Type_src'], d['Star_Type_plane'] = 'auto', 'observed (provisional)'
-            d['type of stars'] = d['Star_Type']
-            return d
+            return provisional_types(d, dm)
         av = AV_PER_EBV * ebv_stamp
         d['E_BV_used'] = ebv_stamp
         ps = EXT.resolve_photsys(None, finfo.get('release'), d.columns)[0]
@@ -591,7 +516,7 @@ def _fit_limit(p: dict, a_src: str | None):
     measured = None
     if comp is not None and iso0 is not None and ext is not None and a_src == MEMBERS_NAME and np.isfinite(comp['g_lim']):
         try:
-            measured = IMF.g_limit_to_mass(comp['g_lim'], ext['DM'], 0.0, LAW.redden(iso0, ext['A_V'], ext.get('photsys'), ext.get('law')))   # every mass dimmed by its own A_G
+            measured = measured_mass_limit(comp['g_lim'], ext['DM'], ext['A_V'], iso0, ext.get('photsys'), ext.get('law'))
             info.update(g_lim=float(comp['g_lim']), m_min=measured['m_min'], clipped=measured['clipped'], M_G_lim=measured['M_G_lim'])
             if measured['clipped']:
                 info['note'] = 'G_lim maps outside the isochrone magnitude range: the mass limit is clipped to the isochrone end (a bound, not a measurement).'
@@ -765,29 +690,17 @@ def gmm_diagnostics(req: GmmDiagReq):
     return _clean_json(out)
 
 
-def _iso_ms(iso0: pd.DataFrame) -> pd.DataFrame:
-    return iso0[iso0['label'].isin([0, 1])] if 'label' in iso0 else iso0         # PMS + MS only: evolved giants are not matched to MS masses
+_iso_ms = main_sequence_part        # PMS + MS only: evolved giants are not matched to MS masses
 
 
 def _binary_mass(tab: pd.DataFrame, d: pd.DataFrame, f_bin: float, lim_req: dict, a_src: str | None):
     """Total cluster mass from the binary table -> (mass dict | None, note).
     TERMINOLOGY: lim_req = {'fit_min_logM': x} when the user set the completeness limit, {} = measured limit. The unseen mass is extrapolated from the
     slope ABOVE this limit, so M_T must use the same limit as the mass function (UPK 166: 1344 Msun with the wrong one, 406 with the right one)."""
-    iso_ms = _iso_ms(STATE['iso0'])
-    prim = tab['MC_Mass'].to_numpy(float)
-    if 'Star_Type' in d:
-        prim = prim[~d['Star_Type'].isin(EVOLVED_TYPES).to_numpy()]
-    prim = prim[np.isfinite(prim)]
     try:
         logm, lim = _fit_limit(lim_req, a_src)
-        mle = IMF.mle_slope(prim, 10 ** logm, seed=IMF.BOOT_SEED)
-        m_to = float(iso_ms.loc[iso_ms['label'] == 1, 'Mass'].max()) if 'label' in iso_ms else float(iso_ms['Mass'].max())
-        if not np.isfinite(m_to):                                        # isochrone without label 1 rows
-            m_to = float(iso_ms['Mass'].max())
-        giants = (d['Star_Type'] == 'Red Giant / Supergiant').to_numpy() & tab['MC_Mass'].isna().to_numpy() if 'Star_Type' in d else np.zeros(len(d), bool)
-        m_giant = float(np.nansum(d['MC_Mass'].to_numpy(float)[giants])) if 'MC_Mass' in d else 0.0      # giants have no main-sequence match: isochrone mass
-        mass = BIN.cluster_mass(tab, mle, m_to, f_bin=f_bin, m_evolved=m_giant)
-        mass.update(alpha=mle['alpha'], gamma=mle['gamma'], m_min=mle['m_min'], m_turnoff=m_to, fit_min_source=lim['source'])
+        mass = total_mass(tab, d, STATE['iso0'], logm, f_bin)
+        mass['fit_min_source'] = lim['source']
         return mass, ''
     except ValueError as e:
         return None, f'cluster mass not computed: {e}'
@@ -885,12 +798,7 @@ def compute_dynamics(req: DynamicsReq):
     if 'MC_Mass' not in d:
         raise HTTPException(400, 'No MC_Mass column: run "Apply Extinction & Fetch PARSEC" first.')
     bt = STATE['binaries']
-    masses = d['MC_Mass'].to_numpy(float)
-    if bt is not None and len(bt['table']) == len(d):                             # prefer the binary-aware primary mass; fall back per star when unmatched
-        mc = bt['table']['MC_Mass'].to_numpy(float).copy()
-        if 'Star_Type' in d:
-            mc[d['Star_Type'].isin(EVOLVED_TYPES).to_numpy()] = np.nan     # binary matching is main-sequence only
-        masses = np.where(np.isfinite(mc), mc, masses)
+    masses = best_masses(d, None if bt is None else bt['table'])
     ra, dec = d['RA_ICRS'].to_numpy(float), d['DE_ICRS'].to_numpy(float)
     if ra.max() - ra.min() > 180:
         ra = np.where(ra < 180, ra + 360, ra)
@@ -912,12 +820,7 @@ def compute_dynamics(req: DynamicsReq):
     sig = p.get('sigma_1d') or (vel or {}).get('sigma_1d_kms')
     if sig:
         n_un = ((bt or {}).get('mass') or {}).get('N_unseen')
-        if n_un is not None:
-            n_guess = len(d) + round(n_un)
-        else:
-            mean_m = np.nanmean(masses) if np.isfinite(masses).any() else np.nan
-            n_guess = max(len(d), round(float(m_t) / max(mean_m, 1e-3))) if np.isfinite(mean_m) else len(d)
-        n_tot = int(p.get('n_total') or n_guess)
+        n_tot = int(p.get('n_total') or total_star_number(masses, m_t, n_un))
         out['relaxation'] = DYN.relaxation_time(n_tot, r_hn * 4.0 / 3.0, float(sig))
         age = (STATE['ext'] or {}).get('logAge')
         if age is not None:
@@ -955,24 +858,13 @@ def fit_isochrone_likelihood(req: IsoFitReq):
         elif src == 'free':
             av_prior = None
         elif src == 'sfd':
-            typed = str(ext.get('ebv_mode', '')).startswith('fixed')
-            if typed:                                                              # a value the user typed: Gaussian prior
-                av_prior = float(ext['A_V'])
-            elif ext.get('dust_corrected'):                                        # SFD scaled to the cluster: wide prior, total column as ceiling
-                av_prior = float(ext['A_V'])
-                lik.update(av_prior_sigma=max(EXT.AV_PRIOR_SIGMA, EXT.AV_PRIOR_FRAC_SFD * av_prior), av_max=float(ext['A_V_map']))
-            else:                                                                  # total SFD column (also when the user tuned E(B-V) by eye): only an upper limit, never a best value
-                av_prior = None
-                lik.update(av_max=float(ext['A_V_map']))
+            av_prior, more = dust_prior(str(ext.get('ebv_mode', '')), ext['A_V'], ext.get('A_V_map'), bool(ext.get('dust_corrected')))
+            lik.update(more)
         else:
             raise HTTPException(400, "dust_source must be 'sfd', 'bayestar' or 'free'")
         iso_ms = iso0[iso0['label'] <= EXT.ISO_MAX_LABEL] if 'label' in iso0 else iso0
-        use = d['phot_ok'].to_numpy(bool) if 'phot_ok' in d else np.ones(len(d), bool)      # biased / contaminated BP-RP colours and white dwarfs cannot follow the isochrone
-        if 'Star_Type' in d:
-            use = use & (d['Star_Type'] != 'White Dwarf').to_numpy()
-        if EXT.ISO_FIT_MG_MAX is not None and 'M_G_corr' in d and (use & (d['M_G_corr'] <= EXT.ISO_FIT_MG_MAX).to_numpy()).sum() >= MIN_STARS_ISOFIT:
-            use = use & (d['M_G_corr'] <= EXT.ISO_FIT_MG_MAX).to_numpy()
-        sig_dm = p.get('dm_prior_sigma') or float(np.hypot(EXT.DM_PRIOR_SIGMA, 5 / np.log(10) * EXT.DM_PRIOR_PLX_SYS_MAS * ext['d_pc'] / 1000.0))
+        use = isofit_stars(d)
+        sig_dm = p.get('dm_prior_sigma') or dm_prior_width(ext['d_pc'])
         r = EXT.fit_isochrone_likelihood(d[use], iso_ms, ext['DM'], av_prior, src, fit_binaries=p.get('fit_binaries', True) is not False,
                                          dm_prior_sigma=float(sig_dm), **lik)
         r['n_excluded'] = int((~use).sum())                                        # poor BP/RP photometry, white dwarfs, red dwarfs (EXT.ISO_FIT_MG_MAX)
@@ -1007,6 +899,20 @@ for _d in ('assets', 'images'):
     _p = os.path.join(ROOT, _d)
     if os.path.isdir(_p):
         app.mount('/' + _d, StaticFiles(directory=_p), name=_d)
+
+
+@app.post(API_PREFIX + '/paper-figure')
+def paper_figure(req: PaperFigureReq):
+    """A plot of the page as a figure for MNRAS or the AAS journals. Nothing is read from the session: the page sends what it shows (zoom and hidden series included)."""
+    n = sum(len(t.get('x') or []) for t in req.traces)
+    if n > 10 * KEEP_ROWS_MAX:
+        raise HTTPException(413, f'Too many points for one figure ({n}).')
+    try:
+        body = PF.to_bytes(PF.draw(req.figure, req.traces, req.layout, req.journal, req.width), req.format)
+    except (ValueError, TypeError, KeyError, IndexError) as e:
+        raise HTTPException(400, f'The figure could not be drawn: {e}')
+    name = re.sub(r'[^\w-]+', '_', req.figure) or 'figure'
+    return Response(body, media_type=PAPER_MIME[req.format], headers={'Content-Disposition': f'attachment; filename={name}_{req.journal}.{req.format}'})
 
 
 @app.get('/')

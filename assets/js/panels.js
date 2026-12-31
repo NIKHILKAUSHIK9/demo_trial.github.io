@@ -25,7 +25,7 @@
   const num = (v, d = 3) => (v === null || v === undefined || !Number.isFinite(Number(v))) ? '—' : Number(v).toFixed(d);
   const pm = (v, e, d = 3) => `${num(v, d)} <span class="text-gray-500">&plusmn; ${num(e, d)}</span>`;
   const INPUT = 'bg-white/[0.04] border border-white/[0.08] rounded-lg px-2 py-1.5 text-sm text-white w-full';
-  const BTN = 'py-2 px-4 bg-gradient-to-r from-accent-cyan to-accent-violet rounded-xl text-sm font-semibold hover:shadow-[0_0_20px_rgba(0,212,255,0.3)] transition-all duration-300 flex items-center justify-center gap-2';
+  const BTN = 'py-2.5 px-4 bg-gradient-to-r from-accent-cyan to-accent-violet rounded-xl text-sm font-semibold text-white hover:shadow-[0_0_20px_rgba(0,212,255,0.3)] transition-all duration-300 flex items-center justify-center gap-2';
   const BTN2 = 'py-2 px-3 bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.1] rounded-lg text-xs font-medium text-gray-200 transition-all';
 
   const tile = (label, value, sub = '') => `<div class="rounded-xl p-3 border border-white/[0.06] bg-white/[0.03]"><div class="text-[10px] uppercase tracking-wider text-gray-500">${label}</div><div class="text-lg font-semibold text-white mt-0.5">${value}</div>${sub ? `<div class="text-[11px] text-gray-400 mt-0.5">${sub}</div>` : ''}</div>`;
@@ -36,7 +36,7 @@
   function card(id, icon, title, subtitle, body) {
     return `<div id="${id}" class="rounded-2xl p-4 border border-white/[0.08] bg-white/[0.03] backdrop-blur-sm space-y-3" data-panel="1">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <h4 class="text-sm font-semibold text-white flex items-center gap-2"><i class="fas ${icon} text-accent-cyan"></i>${title}</h4>
+        <h4 class="text-sm font-semibold text-white flex items-center gap-2"><i class="fas ${icon} text-accent-cyan"></i><span>${title}</span></h4>
         <span class="text-[10px] text-accent-violet bg-accent-violet/10 border border-accent-violet/20 px-2 py-0.5 rounded-full">Python backend only</span>
       </div>
       <p class="text-[11px] text-gray-400 leading-relaxed">${subtitle}</p>

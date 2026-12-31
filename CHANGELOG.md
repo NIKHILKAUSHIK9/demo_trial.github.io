@@ -21,6 +21,7 @@
 - **Membership no longer depends on the row order or on lucky starts.** Each EM start is judged on its own (one collapsed start used to discard the whole K), three starts are placed on the densest clumps (`N_DENSE_STARTS`), and the stars are sorted before the fit. UPK 66 gave 69 or 481 members for the same stars. Python and browser engine; `optimizer: colab` is unchanged.
 - `limit_warning` in the `/api/compute-imf` reply and on the IMF page: the limit is not measured, or lies far below the lowest fitted mass.
 - The isochrone line is cut at the helium flash; stars are no longer compared with a line that no star follows.
+- Web app: the option lists of the dropdowns are dark with white text (the browser drew them white on white, so only the option under the pointer could be read), and the buttons inside the panels (Check reliability, Fit, Compute) have the same colour, white label and height as the main buttons instead of a faded grey label. `tests/test_ui_contrast.py` checks both.
 - `Pre-Main Sequence` label not used above logAge 8.7. README: the SFD mean covers a 5-arcmin radius, not a few degrees.
 - Results in README section 7 were produced BEFORE these changes and have not been re-run.
 

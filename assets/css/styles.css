@@ -30,6 +30,11 @@ body {
 }
 
 
+/* Dropdown lists are drawn by the browser, not by the page: without their own colours the options are white text on a white list
+   (readable only under the hover highlight). One rule for every <select>, present and future. */
+select option, select optgroup { background-color: #111629; color: #ffffff; }   /* = space-800 */
+select option:disabled { color: #6b7280; }
+
 input[type=number]::-webkit-inner-spin-button,
 input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 input[type=number] { -moz-appearance: textfield; }

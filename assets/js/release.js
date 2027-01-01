@@ -1,4 +1,4 @@
-/* StarNest release.js: Gaia DR3 / DR4 handling on the page (Phase 5). Loaded after app.js and panels.js (uses showToast, localStore, Plotly globals).
+/* StarNest release.js: Gaia DR3 / DR4 handling on the page. Loaded after app.js and panels.js (uses showToast, localStore, Plotly globals).
    TERMINOLOGY  release = Gaia DR3 (epoch J2016.0, VizieR column names) or DR4 (epoch J2017.5, Archive column names);
                 alias = an Archive column name (parallax, pmra, ruwe, ...) mapped to the internal VizieR-style name (Plx, pmRA, RUWE, ...) so the
                 in-browser engine can read a DR4 file; epoch = reference epoch of positions and proper motions; per-star parallax bias =
@@ -50,7 +50,7 @@
     const has = (c) => cols.includes(c);
     const viz = CFG.VIZIER_MARKERS.every(has), arc = CFG.ARCHIVE_MARKERS.every(has);
     const dr4Only = CFG.DR4_ONLY.filter(has);
-    if (viz && !arc) return { schema: 'vizier', release: 'DR3', dr4Only };
+    if (viz && !arc) return { schema: 'vizier', release: dr4Only.length ? 'DR4' : 'DR3', dr4Only };      // DR4 + internal names = a table StarNest saved
     if (arc && !viz) return { schema: 'archive', release: dr4Only.length ? 'DR4' : 'DR3', dr4Only };
     return { schema: 'unknown', release: 'unknown', dr4Only };
   }
@@ -64,7 +64,7 @@
     const warnings = [];
     let error = null;
     if (want === 'DR3' && d.dr4Only.length) error = `Release forced to DR3 but the file has DR4-only columns [${d.dr4Only.join(', ')}]. Choose "Auto-detect" or DR4.`;
-    else if (want === 'DR4' && d.schema === 'vizier') error = 'Release forced to DR4 but the file uses VizieR DR3 column names (Plx, pmRA, RUWE, ...). Choose "Auto-detect" or DR3.';
+    else if (want === 'DR4' && d.schema === 'vizier' && !d.dr4Only.length) error = 'Release forced to DR4 but the file uses VizieR DR3 column names (Plx, pmRA, RUWE, ...). Choose "Auto-detect" or DR3.';
     else if (want !== 'auto' && d.schema === 'unknown') warnings.push(`Column names match neither the VizieR nor the Gaia Archive schema; the forced release ${want} cannot be checked.`);
     const release = want === 'auto' ? d.release : want;
     if (release === 'DR4' && d.release === 'DR3' && d.schema === 'archive') warnings.push('Release forced to DR4 but none of the DR4-only columns (tentative_parallax_bias, unreliable_*, *_origin) are present.');
@@ -78,6 +78,8 @@
     CFG.BOOL_COLUMNS.filter((c) => cols.includes(c)).forEach((c) => {
       rows.forEach((r) => { const v = String(r[c]).trim().toLowerCase(); r[c] = v === 'true' || v === '1' ? 1 : (v === 'false' || v === '0' ? 0 : NaN); });
     });
+    const saved = cols.includes('Plx_raw');              // saved by StarNest: already corrected, never subtract twice
+    if (release === 'DR4' && mode === 'none' && saved) rows.forEach((r) => { if (r.Plx_raw !== '' && Number.isFinite(Number(r.Plx_raw))) r.Plx = Number(r.Plx_raw); });
     if (release === 'DR4' && mode !== 'none') {
       if (!cols.includes(CFG.BIAS_COLUMN)) { warnings.push(CFG.NOTE_NO_BIAS); }
       else {
@@ -85,7 +87,7 @@
         rows.forEach((r) => {
           const num = (v) => (v === '' || v === null || v === undefined ? NaN : Number(v));   // blank is missing, not 0
           const b = num(r[CFG.BIAS_COLUMN]), p = num(r.Plx);
-          if (Number.isFinite(b) && Number.isFinite(p)) { r.Plx_raw = p; r.Plx = p - b; bs.push(b); }
+          if (Number.isFinite(b) && Number.isFinite(p)) { if (!saved) { r.Plx_raw = p; r.Plx = p - b; } bs.push(b); }
         });
         info.correction = 'per_star_bias'; info.nCorrected = bs.length;
         if (bs.length) { bs.sort((x, y) => x - y); info.biasMedian = bs[Math.floor(bs.length / 2)]; }

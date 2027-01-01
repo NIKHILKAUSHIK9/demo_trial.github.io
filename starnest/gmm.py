@@ -33,7 +33,7 @@ COL = dict(                                   # VizieR Gaia DR3 column names (do
     ruwe='RUWE', gofal='gofAL', nper='Nper',
 )
 QUALITY = dict(RUWE_MAX=1.6, E_PM_MAX=0.1, PLX_SNR_MIN=5, GOFAL_MAX=3, NPER_MIN=10)   # strict </> as in original (= the DR3 preset)
-# Per-release presets (Phase 2). DR3 is byte-for-byte the original. DR4 changes only what the data physics demands, each with its reason:
+# Quality presets per release. DR3 = the original cuts. DR4 changes only what the longer mission demands, each with its reason:
 #   RUWE_MAX 1.4 : DR4 papers use RUWE < 1.4 for clean samples (re-normalised RUWE).
 #   NPER_MIN 19  : DR3 required Nper > 10 of a 34-month baseline; DR4's baseline is 66 months (x1.94) -> 10 x 1.94 = 19.4 -> > 19.
 #   E_PM_MAX 0.1 : UNCHANGED on purpose. The same absolute precision bar then admits fainter stars, which is the DR4 gain (reported as G_lim shift).

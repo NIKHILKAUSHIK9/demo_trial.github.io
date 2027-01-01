@@ -1,4 +1,4 @@
-"""Three faults found on the 25-cluster DR4 run of 30 December 2026.
+"""Completeness limit, total mass and membership on sparse or crowded fields.
 TERMINOLOGY: G_lim = faintest complete G magnitude; override = fit_min_logM chosen by the user; M_T = total cluster mass (observed + unseen + white dwarfs);
 start = one initial guess of the EM fit; spike = a Gaussian collapsed onto < MIN_COMPONENT_STARS stars.
 WORKFLOW: 1) a sparse noisy bright bin must neither void nor cut short the completeness walk, a real drop must still stop it;

@@ -63,7 +63,7 @@ PAPER_MIME = dict(pdf='application/pdf', eps='application/postscript', tiff='ima
 SESSION_COOKIE = 'sn_sid'
 SESSION_MAX = 20                                               # sessions kept in memory (oldest idle one is dropped)
 SESSION_TTL_S = 6 * 3600                                       # idle time after which a session is dropped
-MAX_UPLOAD_MB = int(os.environ.get('STARNEST_MAX_UPLOAD_MB', 50))     # the public app keeps 50; the Phase 6 batch run sets a larger value (full-depth cone files are 100-250 MB)
+MAX_UPLOAD_MB = int(os.environ.get('STARNEST_MAX_UPLOAD_MB', 50))     # the public app keeps 50; set the variable for larger files on your own computer
 # =================================================================
 
 def _new_state() -> dict:

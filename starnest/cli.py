@@ -23,7 +23,7 @@ EXAMPLE config.yaml
   paper_figures: {journal: mnras, width: single, formats: [pdf, eps]}     # optional: figures ready for a journal (mnras | apj)
   clusters:
     - name: UPK_545
-      csv: examples/UPK_545_raw.csv
+      csv: UPK_545_raw.csv
       gmm: {distance_lit: 325, half_width: 150}
       cmd: {age: 8.2, metallicity: 0.0}
 """

@@ -1,4 +1,4 @@
-"""Phase 5 tests: the page side of DR3 / DR4 handling (assets/js/release.js) and the two additive back-end fields.
+"""The page side of DR3 / DR4 handling (assets/js/release.js) and the two additive back-end fields.
 TERMINOLOGY: alias = Gaia Archive column name mapped to the internal VizieR-style name; parity = the browser mirror (release.js) must agree with
 starnest/gaia_release.py and starnest/gmm.py; harness = release.js run inside node's vm with stub window/document.
 WORKFLOW: (1) static wiring (mount id, script order, Streamlit inliner, app.js hooks); (2) parity of the alias map, DR4-only columns and cut presets;
@@ -99,6 +99,17 @@ def test_dr4_file_is_aliased_and_parallax_corrected(tmp_path, dr4):
 def test_plx_correction_none_leaves_parallax(tmp_path, dr4):
     out = _prep(_rows(dr4), corr='none', tmp=str(tmp_path))
     assert out['info']['correction'] == 'none' and out['rows'][0]['Plx'] == pytest.approx(dr4['parallax'].iloc[0])
+
+
+def test_saved_dr4_table_is_dr4_and_not_corrected_twice(tmp_path, dr4):
+    saved, _ = R.load_gaia_csv(csv_bytes(dr4))                                    # what gaia_file.py writes: internal names + the DR4 columns
+    for corr, col in (('auto', 'Plx'), ('none', 'Plx_raw')):
+        out = _prep(_rows(saved), corr=corr, tmp=str(tmp_path))
+        assert out['error'] is None and (out['info']['schema'], out['info']['release']) == ('vizier', 'DR4')
+        assert out['rows'][0]['Plx'] == pytest.approx(saved[col].iloc[0])
+        assert out['info']['correction'] == ('per_star_bias' if corr == 'auto' else 'none')
+    assert 'DR4-only' in _prep(_rows(saved), release='DR3', tmp=str(tmp_path))['error']
+    assert _prep(_rows(saved), release='DR4', tmp=str(tmp_path))['error'] is None
 
 
 def test_dr3_file_is_untouched(tmp_path, dr3):

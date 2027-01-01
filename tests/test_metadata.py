@@ -1,16 +1,14 @@
-"""Metadata tests: citation metadata, placeholders, engine banner wiring, examples/verify.py.
+"""Metadata tests: citation metadata, placeholders, engine banner wiring, README against the files and the code.
 TERMINOLOGY: CFF = CITATION.cff (GitHub "Cite this repository"); Zenodo JSON = .zenodo.json; footer BibTeX = the constants in assets/js/footer.js.
 WORKFLOW: the software title / authors / version and the paper title / authors must be identical in every place they are written; no TODO or dead
-link may ship; verify.py must pass, fail, skip and refuse exactly as documented. The verify.py numbers below are SYNTHETIC test inputs (cluster name
-TESTCLUSTER), not astrophysical results."""
+link may ship; every file the README names must exist, every section it points to too; its DR3 / DR4 table must state the presets of the code."""
 # ===================== GLOBAL CONFIGURATION =====================
-import importlib.util, json, os, re, shutil
+import json, os, re, shutil, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PLACEHOLDER_SCAN = ('README.md', 'index.html', 'CITATION.cff', '.zenodo.json', 'examples/README.md', 'examples/verify.py', 'assets/js/app.js',
+sys.path.insert(0, ROOT)
+PLACEHOLDER_SCAN = ('README.md', 'index.html', 'CITATION.cff', '.zenodo.json', 'examples/config.example.yaml', 'assets/js/app.js',
                     'assets/js/panels.js', 'assets/js/release.js', 'assets/js/footer.js', 'assets/css/styles.css')
 # =================================================================
-import numpy as np
-import pandas as pd
 import pytest
 import yaml
 
@@ -132,7 +130,7 @@ def test_readme_attribution_and_references():
     assert 'MNRAS 525, 2315' in r
     assert re.search(r'^20\. Kharchenko', r, re.M) and re.search(r'^21\. Cummings', r, re.M)
     assert 'COCD' in r and 'in preparation' in r and 'unpublished working paper' in r
-    assert 'examples/verify.py' in r and 'Relation to Almeida et al. (2023)' in r
+    assert 'Relation to Almeida et al. (2023)' in r
 
 
 def test_readme_difference_table_matches_code():
@@ -152,133 +150,62 @@ def test_cff_validates_with_cffconvert():
     assert r.returncode == 0, r.stdout + r.stderr
 
 
-# ---------------------------------------------------------------- examples/verify.py (SYNTHETIC inputs)
-def _load_verify():
-    spec = importlib.util.spec_from_file_location('verify_example', os.path.join(ROOT, 'examples', 'verify.py'))
-    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+def _sections(readme):
+    return set(re.findall(r'^#{2,3} (\d+(?:\.\d+)?)\.? ', readme, re.M))
 
 
-V = _load_verify()
+def test_readme_sections_and_links_exist():
+    r = _read('README.md')
+    have = _sections(r)
+    text = r[:r.index('## 17. References')]
+    for name, t in (('README.md', text), ('SECURITY.md', _read('SECURITY.md')), ('CHANGELOG.md', _read('CHANGELOG.md')), ('CITATION.cff', _read('CITATION.cff')),
+                    ('.zenodo.json', _read('.zenodo.json')), ('standalone/README.md', _read('standalone/README.md')), ('examples/config.example.yaml', _read('examples/config.example.yaml'))):
+        for group in re.findall(r'[Ss]ections? (\d+(?:\.\d+)?(?:(?:, | and )\d+(?:\.\d+)?)*)', t):
+            for n in re.split(r', | and ', group):
+                assert n in have, f'{name} points to section {n}, which does not exist'
+    anchors = {re.sub(r'[^\w\- ]', '', h.lower()).strip().replace(' ', '-') for h in re.findall(r'^#{2,3} (.+)$', r, re.M)}
+    for a in re.findall(r'\]\(#([^)]+)\)', r):
+        assert a in anchors, f'dead link #{a}'
 
 
-def _run_dir(tmp_path, name='TESTCLUSTER', n=100, d=300.0, ebv=0.05, pmra=10.0, pmde=-5.0, plx=3.3, status='ok', members=True, iso='local_grid:PARSEC'):
-    pd.DataFrame([dict(cluster=name, status=status, N=n, d=d, **{'E(B-V)': ebv}, isochrone_source=iso)]).to_csv(tmp_path / 'summary.csv', index=False)
-    if members:
-        (tmp_path / re.sub(V.SLUG_PATTERN, '_', name)).mkdir(exist_ok=True)
-        rng = np.random.default_rng(1)
-        pd.DataFrame(dict(pmRA=pmra + rng.normal(0, 0.05, 101), pmDE=pmde + rng.normal(0, 0.05, 101), Plx=plx + rng.normal(0, 0.01, 101))
-                     ).to_csv(tmp_path / re.sub(V.SLUG_PATTERN, '_', name) / V.MEMBERS_FILENAME, index=False)
-    return str(tmp_path / 'summary.csv')
+def test_readme_names_only_files_that_exist():
+    r = _read('README.md')
+    top = ('starnest', 'standalone', 'tools', 'examples', 'tests', 'assets', 'streamlit_app', 'images', '.github')
+    found = set(re.findall(r'(?<![\w./-])((?:' + '|'.join(map(re.escape, top)) + r')/[\w./-]*\w)', r))
+    assert len(found) > 10
+    for f in found:
+        assert os.path.exists(os.path.join(ROOT, f)), f'README names {f}, which does not exist'
+    block = r[r.index('## 13. Repository layout'):r.index('## 14. Tests and style')]
+    for folder in ('starnest', 'assets/js'):                                    # every module and script stands in the layout
+        for f in os.listdir(os.path.join(ROOT, folder)):
+            if f.endswith(('.py', '.js')) and not f.startswith('__'):
+                assert f in block, f'{folder}/{f} is missing in the repository layout'
+    for f in os.listdir(os.path.join(ROOT, 'standalone')):
+        if f.endswith('.py'):
+            assert f'`{f}`' in r, f'single file {f} is missing in the README'
 
 
-def _lit(tmp_path, **kw):
-    row = dict(cluster='TESTCLUSTER', source='synthetic test table', d_pc=300.0, plx_mas=3.3, plx_err_mas=0.01, pmra_masyr=10.0, pmde_masyr=-5.0, pm_err_masyr=0.05,
-               ebv=0.05, n_members=100)
-    row.update(kw)
-    p = tmp_path / 'lit.csv'; pd.DataFrame([row]).to_csv(p, index=False); return str(p)
+def test_readme_release_table_matches_the_code():
+    from starnest import gaia_release as R, gmm as G, kinematics as K
+    r = _read('README.md')
+    row = {m.group(1).strip().strip('`'): (m.group(2), m.group(3)) for m in re.finditer(r'^\| ([^|]+) \| ([^|]+) \| ([^|]+) \|', r[r.index('### 9.4'):r.index('### 9.5')], re.M)}
+    for name, key in (('RUWE', 'RUWE_MAX'), ('Nper', 'NPER_MIN')):
+        for cell, rel in zip(row[name], ('DR3', 'DR4')):
+            assert float(re.search(r'[\d.]+', cell).group()) == G.QUALITY_BY_RELEASE[rel][key], (name, rel)
+    assert [f"J{R.EPOCH[x]:.1f}" in c for x, c in zip(('DR3', 'DR4'), row['Epoch shown and saved'])] == [True, True]
+    assert str(K.PM_FLOOR_BY_EPOCH[R.EPOCH['DR4']]) in row['Systematic error of the mean proper motion'][1]
+    assert all(str(v) in row['Magnitudes'][1] for v in R.PHOT_OFFSET_DR4_MINUS_DR3.values())
+    query = r[r.index('SELECT source_id'):r.index('FROM gaiadr4.gaia_source')]
+    cols = re.findall(r'[a-z_0-9]+', query.replace('SELECT', ''))
+    need = {a for a, b in R.ARCHIVE_TO_INTERNAL.items() if b in G.REQUIRED_COLUMNS} | {'ra', 'dec', R.BIAS_COLUMN, 'unreliable_astrometry'} | set(R.PHOT_ERR_COLUMNS.values()) | set(R.GSP_COLUMNS)
+    assert need <= set(cols), f'the DR4 query lacks {sorted(need - set(cols))}'
 
 
-def _status(tmp_path, **kw):
-    s, l = V.load_tables(str(tmp_path / 'summary.csv'), str(tmp_path / 'lit.csv'))
-    return V.run_checks(s, l, str(tmp_path)).set_index('quantity')['status'].to_dict()
-
-
-def test_verify_all_pass_and_exit_zero(tmp_path):
-    s = _run_dir(tmp_path); l = _lit(tmp_path)
-    assert set(_status(tmp_path).values()) == {'PASS'}
-    assert V.main([s, l]) == 0
-
-
-def test_verify_distance_outside_tolerance_fails(tmp_path):
-    s = _run_dir(tmp_path, d=300.0 * (1 + V.D_TOL_FRAC + 0.02)); l = _lit(tmp_path)
-    st = _status(tmp_path)
-    assert st['d_pc'] == 'FAIL' and st['N'] == 'PASS'
-    assert V.main([s, l]) == 1
-
-
-def test_verify_boundary_is_inclusive():
-    assert V._judge(1.0, 0.0, 1.0) == 'PASS' and V._judge(1.0 + 1e-9, 0.0, 1.0) == 'FAIL'
-    assert V._judge(float('nan'), 0.0, 1.0) == 'MISSING' and V._judge(1.0, float('nan'), 1.0) == 'SKIP'
-
-
-def test_verify_ebv_outside_tolerance_fails(tmp_path):
-    _run_dir(tmp_path, ebv=0.05 + V.EBV_TOL_MAG + 0.02); _lit(tmp_path)
-    assert _status(tmp_path)['E(B-V)'] == 'FAIL'
-
-
-def test_verify_member_count_uses_the_wide_tolerance(tmp_path):
-    _run_dir(tmp_path, n=int(100 * (1 + V.N_TOL_FRAC) - 1)); _lit(tmp_path)
-    assert _status(tmp_path)['N'] == 'PASS'
-    _run_dir(tmp_path, n=int(100 * (1 + V.N_TOL_FRAC) + 2))
-    assert _status(tmp_path)['N'] == 'FAIL'
-
-
-def test_verify_pm_tolerance_scales_with_literature_error_with_a_floor(tmp_path):
-    _run_dir(tmp_path, pmra=10.0 + 0.30); _lit(tmp_path, pm_err_masyr=0.05)                 # 3 sigma = 0.15 -> floor 0.15 < 0.30 -> FAIL
-    assert _status(tmp_path)['pmRA'] == 'FAIL'
-    _lit(tmp_path, pm_err_masyr=0.20)                                                        # 3 sigma = 0.60 > 0.30 -> PASS
-    assert _status(tmp_path)['pmRA'] == 'PASS'
-
-
-def test_verify_missing_pipeline_value_is_a_failure_and_blank_literature_is_skipped(tmp_path):
-    s = _run_dir(tmp_path, d=float('nan'), members=False); l = _lit(tmp_path, ebv=np.nan)
-    st = _status(tmp_path)
-    assert st['d_pc'] == 'MISSING' and st['pmRA'] == 'MISSING' and st['E(B-V)'] == 'SKIP'
-    assert V.main([s, l]) == 1
-
-
-def test_verify_all_skipped_is_not_a_pass_of_anything(tmp_path):
-    _run_dir(tmp_path); _lit(tmp_path, d_pc=np.nan, plx_mas=np.nan, pmra_masyr=np.nan, pmde_masyr=np.nan, ebv=np.nan, n_members=np.nan)
-    assert set(_status(tmp_path).values()) == {'SKIP'}
-
-
-def test_verify_partial_run_cannot_pass(tmp_path):
-    _run_dir(tmp_path, status='partial'); _lit(tmp_path)
-    assert 'PASS' not in set(_status(tmp_path).values())
-
-
-def test_verify_cluster_name_matching_ignores_case_space_and_underscore(tmp_path):
-    _run_dir(tmp_path, name='UPK_545'); _lit(tmp_path, cluster='upk 545')
-    assert set(_status(tmp_path).values()) == {'PASS'}
-
-
-def test_verify_cluster_absent_from_summary_is_missing(tmp_path):
-    _run_dir(tmp_path, name='OTHER'); _lit(tmp_path, cluster='TESTCLUSTER')
-    assert set(_status(tmp_path).values()) == {'MISSING'}
-
-
-@pytest.mark.parametrize('bad', ['no_source_column', 'blank_source', 'dup'])
-def test_verify_refuses_unsourced_or_duplicate_literature(tmp_path, bad):
-    _run_dir(tmp_path)
-    df = pd.DataFrame([dict(cluster='TESTCLUSTER', source='x', d_pc=300.0)])
-    if bad == 'no_source_column':
-        df = df.drop(columns='source')
-    elif bad == 'blank_source':
-        df['source'] = '  '
-    else:
-        df = pd.concat([df, df.assign(cluster='testcluster')])
-    df.to_csv(tmp_path / 'lit.csv', index=False)
-    with pytest.raises(SystemExit) as e:
-        V.load_tables(str(tmp_path / 'summary.csv'), str(tmp_path / 'lit.csv'))
-    assert 'verify:' in str(e.value)
-
-
-def test_verify_missing_file_exits_with_message(tmp_path):
-    with pytest.raises(SystemExit) as e:
-        V.load_tables(str(tmp_path / 'nope.csv'), str(tmp_path / 'nope2.csv'))
-    assert 'not found' in str(e.value)
-
-
-def test_verify_writes_csv_without_index_and_warns_on_mock(tmp_path, capsys):
-    s = _run_dir(tmp_path, iso='local_grid:MOCK'); l = _lit(tmp_path)
-    out = tmp_path / 'checks.csv'
-    assert V.main([s, l, '--csv', str(out)]) == 0
-    assert list(pd.read_csv(out).columns) == V.CHECK_COLUMNS
-    assert 'MOCK' in capsys.readouterr().err
-
-
-def test_literature_template_header_matches_verify():
-    head = _read('examples/literature_table.template.csv').strip().split(',')
-    assert head[:2] == list(V.LIT_REQUIRED)
-    assert set(head) >= {'d_pc', 'plx_mas', 'plx_err_mas', 'pmra_masyr', 'pmde_masyr', 'pm_err_masyr', 'ebv', 'n_members'}
-    assert len(_read('examples/literature_table.template.csv').strip().splitlines()) == 1, 'the template must hold no invented values'
+def test_example_config_is_valid(tmp_path):
+    from starnest import cli
+    cfg = yaml.safe_load(_read('examples/config.example.yaml'))
+    for c in cfg['clusters']:
+        (tmp_path / c['csv']).write_text('x\n')
+    p = tmp_path / 'config.yaml'; p.write_text(_read('examples/config.example.yaml'), encoding='utf-8')
+    assert [c['name'] for c in cli.load_config(str(p))['clusters']] == ['UPK_545', 'UPK_185']
+    assert not {'ruwe_max', 'nper_min'} & set(cfg['defaults']['gmm']), 'a fixed cut here would overrule the preset of the release'

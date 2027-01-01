@@ -221,7 +221,7 @@ def test_msr_figure_tolerates_none_lambda():
     assert report.msr_figure([]) is not None
 
 
-# ----------------------------- Phase 2: parallax correction, completeness, quality presets -----------------------------
+# ----------------------------- parallax correction, completeness, quality presets -----------------------------
 def test_per_star_parallax_correction_and_raw_kept(dr3, dr4):
     df, info = R.load_gaia_csv(csv_bytes(dr4))                                       # default 'auto' -> per-star bias column
     assert info['parallax_correction'] == 'per_star_bias' and info['parallax_bias_median'] == pytest.approx(-0.055)
@@ -327,3 +327,22 @@ def test_velocities_leave_out_unvetted_stars():
     import starnest.api as A
     d = pd.DataFrame(dict(x=[1, 2, 3], Quality_flag=['ok', 'unvetted', 'ok']))
     assert list(A._vetted_only(d)['x']) == [1, 3] and len(A._vetted_only(d[['x']])) == 3
+
+
+# ----------------------------- a DR4 table that StarNest saved (uniform column names) is read back as DR4 -----------------------------
+@pytest.mark.parametrize('offset', ['none', 'dr3_equivalent'])
+def test_saved_dr4_table_is_read_back_unchanged(dr4, offset):
+    """gaia_file.py and the member CSVs use the internal names (Plx, pmRA, RUWE). The DR4-only columns they keep say which release it is; the parallax
+    correction and the magnitude shift are already in the table and must not be applied a second time."""
+    first, _ = R.load_gaia_csv(csv_bytes(dr4), phot_offset=offset)
+    again, info = R.load_gaia_csv(csv_bytes(first), phot_offset=offset)
+    assert (info['schema'], info['release'], info['epoch']) == ('vizier', 'DR4', 2017.5)
+    assert info['parallax_correction'] == 'per_star_bias' and info['parallax_bias_median'] == pytest.approx(-0.055)
+    for c in ('Plx', 'Plx_raw', 'Gmag', 'BPmag', 'BP-RP', 'unreliable_astrometry'):
+        assert np.allclose(again[c], first[c], rtol=0, atol=1e-9, equal_nan=True), c
+    assert len(G.apply_quality_cuts(again, G.quality_for(info['release']))) == len(G.apply_quality_cuts(first, G.quality_for('DR4')))
+    raw, info = R.load_gaia_csv(csv_bytes(first), plx_correction='none')
+    assert np.allclose(raw['Plx'], first['Plx_raw']) and info['parallax_correction'] == 'none'
+    assert R.load_gaia_csv(csv_bytes(first), 'DR4')[1]['release'] == 'DR4'                       # forcing the right release is accepted
+    with pytest.raises(R.ReleaseMismatch):
+        R.load_gaia_csv(csv_bytes(first), 'DR3')

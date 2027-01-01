@@ -97,7 +97,7 @@ COL = dict(                                   # VizieR Gaia DR3 column names (do
     ruwe='RUWE', gofal='gofAL', nper='Nper',
 )
 QUALITY = dict(RUWE_MAX=1.6, E_PM_MAX=0.1, PLX_SNR_MIN=5, GOFAL_MAX=3, NPER_MIN=10)   # strict </> as in original (= the DR3 preset)
-# Per-release presets (Phase 2). DR3 is byte-for-byte the original. DR4 changes only what the data physics demands, each with its reason:
+# Quality presets per release. DR3 = the original cuts. DR4 changes only what the longer mission demands, each with its reason:
 #   RUWE_MAX 1.4 : DR4 papers use RUWE < 1.4 for clean samples (re-normalised RUWE).
 #   NPER_MIN 19  : DR3 required Nper > 10 of a 34-month baseline; DR4's baseline is 66 months (x1.94) -> 10 x 1.94 = 19.4 -> > 19.
 #   E_PM_MAX 0.1 : UNCHANGED on purpose. The same absolute precision bar then admits fainter stars, which is the DR4 gain (reported as G_lim shift).
@@ -237,7 +237,7 @@ def detect(columns) -> dict:
     arc = all(c in cols for c in ARCHIVE_MARKERS)
     dr4_only = [c for c in DR4_ONLY if c in cols]
     if viz and not arc:
-        return dict(schema='vizier', release='DR3', dr4_only=dr4_only)
+        return dict(schema='vizier', release='DR4' if dr4_only else 'DR3', dr4_only=dr4_only)      # DR4 + internal names = a table StarNest saved (gaia_file.py, member CSV)
     if arc and not viz:
         return dict(schema='archive', release='DR4' if dr4_only else 'DR3', dr4_only=dr4_only)
     return dict(schema='unknown', release='unknown', dr4_only=dr4_only)
@@ -291,7 +291,7 @@ def adapt(df: pd.DataFrame, release='auto'):
     warnings = []
     if want == 'DR3' and d['dr4_only']:
         raise ReleaseMismatch(f"release forced to DR3 but the file has DR4-only columns {d['dr4_only']}")
-    if want == 'DR4' and d['schema'] == 'vizier':
+    if want == 'DR4' and d['schema'] == 'vizier' and not d['dr4_only']:
         raise ReleaseMismatch('release forced to DR4 but the file uses VizieR DR3 column names (Plx, pmRA, RUWE, ...)')
     if want != 'AUTO' and d['schema'] == 'unknown':
         warnings.append(f'column names match neither VizieR nor Gaia Archive schema; forced release {want} cannot be checked')
@@ -300,7 +300,8 @@ def adapt(df: pd.DataFrame, release='auto'):
                 schema=d['schema'], epoch=EPOCH.get(release_used), columns_renamed=0, columns_dropped=[], target=None,
                 parallax_correction='none', warnings=warnings)
     if d['schema'] != 'archive':
-        return df, info
+        flags = [c for c in BOOL_COLUMNS if c in df.columns and df[c].dtype == object]      # true / false as text in a saved DR4 table
+        return (df.assign(**{c: _bool_to_float(df[c]) for c in flags}) if flags else df), info
     if release_used == 'DR4' and d['release'] == 'DR3':
         warnings.append('release forced to DR4 but none of the DR4-only columns (tentative_parallax_bias, unreliable_*, *_origin) are present')
     out = df.copy()
@@ -323,13 +324,15 @@ def apply_parallax_correction(df: pd.DataFrame, info: dict, mode: str = 'auto'):
     """Per-star DR4 parallax correction. Plx_raw keeps the archive value; Plx = Plx_raw - tentative_parallax_bias where the bias is finite.
     TERMINOLOGY: parallax bias = Gaia's systematic parallax offset; distance = 1000/Plx, so an uncorrected -0.055 mas offset reads ~5 pc too far at 325 pc.
     WORKFLOW: 1) DR3 or mode 'none' -> untouched; 2) DR4 + bias column -> subtract per star (stars with NaN bias stay uncorrected and are counted);
-    3) DR4 without the column -> untouched plus a warning. info['parallax_correction'] / ['parallax_bias_median'] / ['n_parallax_corrected'] record what happened."""
+    3) DR4 without the column -> untouched plus a warning;
+    4) a table that already holds Plx_raw (saved by StarNest) is corrected already: nothing is subtracted again, mode 'none' puts Plx_raw back. info['parallax_correction'] / ['parallax_bias_median'] / ['n_parallax_corrected'] record what happened."""
     if mode not in PLX_CORRECTIONS:
         raise ValueError(f'plx_correction must be one of {PLX_CORRECTIONS} (got {mode!r})')
     info['parallax_correction_requested'] = mode
+    saved = info.get('release') == 'DR4' and 'Plx_raw' in df.columns
     if info.get('release') != 'DR4' or mode == 'none':
         info['parallax_correction'] = 'none'
-        return df, info
+        return (df.assign(Plx=df['Plx_raw'].where(df['Plx_raw'].notna(), df['Plx'])) if saved else df), info
     if BIAS_COLUMN not in df.columns:
         info['parallax_correction'] = 'none'
         info['warnings'].append(DR4_PARALLAX_NOTE)
@@ -337,8 +340,9 @@ def apply_parallax_correction(df: pd.DataFrame, info: dict, mode: str = 'auto'):
     out = df.copy()
     bias = out[BIAS_COLUMN]
     ok = bias.notna() & out['Plx'].notna()
-    out['Plx_raw'] = out['Plx']
-    out.loc[ok, 'Plx'] = out.loc[ok, 'Plx_raw'] - bias[ok]
+    if not saved:
+        out['Plx_raw'] = out['Plx']
+        out.loc[ok, 'Plx'] = out.loc[ok, 'Plx_raw'] - bias[ok]
     info['parallax_correction'] = 'per_star_bias'
     info['n_parallax_corrected'] = int(ok.sum())
     info['n_parallax_uncorrected'] = int(out['Plx_raw'].notna().sum() - ok.sum())
@@ -375,6 +379,9 @@ def apply_photometric_offset(df: pd.DataFrame, info: dict, mode: str = 'none'):
     info['photometric_offset_requested'] = mode
     info['photometric_offset'] = 'none'
     if info.get('release') != 'DR4' or mode == 'none':
+        return df, info
+    if 'Gmag_raw' in df.columns:                       # a saved table: the shift is already in its magnitudes
+        info.update(photometric_offset='dr3_equivalent', photometric_offset_values=dict(PHOT_OFFSET_DR4_MINUS_DR3), photometric_offset_g_max=PHOT_OFFSET_G_MAX)
         return df, info
     out = df.copy()
     sel = out['Gmag'] < PHOT_OFFSET_G_MAX

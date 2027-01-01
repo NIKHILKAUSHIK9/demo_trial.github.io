@@ -2,12 +2,12 @@
 
 [![CI](https://github.com/NIKHILKAUSHIK9/StarNest/actions/workflows/ci.yml/badge.svg)](https://github.com/NIKHILKAUSHIK9/StarNest/actions/workflows/ci.yml)
 
-**Photometry and kinematics of open star clusters with Gaia DR3 and DR4** (DR4 support is experimental: see section 12). StarNest goes from a Gaia table of one sky field to cluster members, extinction, an isochrone fit, motions, the mass function, the total mass and the dynamical state. Use it as a web app, as single Python files in your terminal, or as a batch program for many clusters.
+**Photometry and kinematics of open star clusters with Gaia DR3 and Gaia DR4.** StarNest goes from a Gaia table of one sky field to cluster members, extinction, an isochrone fit, motions, the mass function, the total mass and the dynamical state. Use it as a web app, as single Python files in your terminal, or as a batch program for many clusters.
 
 | | |
 |---|---|
 | Live app | <https://starnest.streamlit.app/> |
-| Example cluster | UPK 545 (Gaia DR3 cone search, 36 432 sources) |
+| Data | Gaia DR3 (VizieR or Gaia Archive) and Gaia DR4 (Gaia Archive); the release is recognised from the file. Results from DR4 are **experimental** (section 12) |
 | Language / stack | Python 3.10+ (NumPy, pandas, SciPy, scikit-learn, Matplotlib, Astropy/astroquery, FastAPI) + HTML/JS front end (Plotly) |
 | Version | 2.2.0 (see `CHANGELOG.md`) |
 | Licence | MIT (see `LICENSE`) |
@@ -25,7 +25,7 @@
 6. [Figures for MNRAS and ApJ](#6-figures-for-mnras-and-apj)
 7. [Batch runs and the local PARSEC grid](#7-batch-runs-and-the-local-parsec-grid)
 8. [Using the package from Python](#8-using-the-package-from-python)
-9. [Input data and workflow](#9-input-data-and-workflow)
+9. [Gaia DR3 and DR4: data, differences, workflow](#9-gaia-dr3-and-dr4-data-differences-workflow)
 10. [Parameters by stage](#10-parameters-by-stage)
 11. [External websites and services](#11-external-websites-and-services)
 12. [Limitations and validation](#12-limitations-and-validation)
@@ -38,6 +38,8 @@
 ---
 
 ## 1. What StarNest does
+
+### 1.1 The steps
 
 | Step | Question answered | Tab of the app | Single file | Module |
 |---|---|---|---|---|
@@ -52,6 +54,42 @@
 | Figures | Plots ready for a paper | every plot | `journal_figure.py` | `paper_figures.py` |
 
 All three ways of use run the same formulas and give the same numbers (tested, see section 14). Every module has a **GLOBAL CONFIGURATION** block at the top, so thresholds and defaults are changed in one place.
+
+### 1.2 Use cases
+
+| You want to | Use | Gaia release | Section |
+|---|---|---|---|
+| Study one cluster from the Gaia table to the mass function, with plots to check every step | web app | DR3 or DR4 | 4 |
+| Publish parameters that can be compared with existing cluster catalogues | web app or batch | DR3 as main result, DR4 as second run | 9.5, 9.6 |
+| Reach fainter members and smaller velocity errors than DR3 allows | web app or batch | DR4 (experimental) | 9.5 |
+| Find out whether a result depends on the data release | batch, one entry per release | both | 9.6 |
+| Analyse many clusters with the same settings | batch, optional local PARSEC grid | DR3, DR4 or mixed | 7 |
+| Get one quantity from your own table (mass-function slope, dispersion, mass segregation, ...) | one single file | none needed for a list of masses | 5 |
+| Test a member list: errors resampled, second method, other cluster component | Membership tab, or `membership.py --check` | DR3 or DR4 | 4.1 |
+| Make figures for MNRAS, ApJ or AJ, also from your own CSV | download icon of a plot, or `journal_figure.py` | any | 6 |
+| Use the functions in a notebook or in your own pipeline | Python package or `run()` of a single file | DR3 or DR4 | 5.3, 8 |
+| Teach or look around without installing anything | live app, or `index.html` in the browser | DR3 or DR4 | 3.4 |
+
+### 1.3 Features at a glance
+
+| Area | Features |
+|---|---|
+| Input | VizieR and Gaia Archive column names, DR3 or DR4 recognised, check for cut-off downloads, per-star DR4 parallax correction, quality cuts that follow the release |
+| Membership | Gaussian mixture in proper motion and parallax, number of components by BIC, distance window calculated from the data, warning when the window cuts the cluster, reliability by resampling and HDBSCAN, literature values of Hunt & Reffert (2023) |
+| Extinction | IRSA dust value for every star, average editable, colour-dependent Gaia extinction, Bayestar19 or free fit as alternatives, warning near the Galactic plane |
+| Isochrones | PARSEC from CMD 3.9 in the passbands of the release, or a local grid; likelihood fit of A_V, distance modulus, binaries and outliers |
+| Masses | star types, mass of every star, primary and companion masses, total mass with unseen stars and white dwarfs |
+| Mass function | measured completeness limit, maximum-likelihood slope with bootstrap error, comparison with Salpeter, Kroupa and Chabrier |
+| Motions | 3-D map, motion vectors, expansion, rotation, velocity dispersion with errors, perspective correction |
+| Dynamics | mass segregation, tidal radius, relaxation time, Galactic orbit |
+| Output | CSV of every table, figures for journals (PDF, EPS, TIFF, PNG), one-page PDF report, summary table, manifest with versions and checksums |
+| Ways to run | web app (local or Streamlit Cloud), 11 single files, batch runner, Python package, HTTP API, browser-only mode |
+
+### 1.4 DR3 and DR4 in short
+
+- **Upload either file.** StarNest finds out the release and sets quality cuts, parallax correction, isochrone passbands and epoch for it. The badge on the Membership tab shows what was chosen.
+- **DR3 is the tested path.** **DR4 is experimental:** a comparison of six clusters in both releases did not meet the limits set before it (section 12).
+- How to download the files, what differs, and which release to take: section 9.
 
 ## 2. Quick start: three ways to use it
 
@@ -148,8 +186,10 @@ Then open **http://localhost:8000** in your browser. The badge at the bottom of 
 | Page looks unstyled or plots are missing | No internet for the CDN libraries | connect to the internet and reload |
 | IRSA or PARSEC step red, "connect timeout" | Network, proxy or IPv6 problem | set an environment variable before starting: `STARNEST_NO_PROXY=1` (ignore the system proxy), `STARNEST_PROXY=http://host:port` (force a proxy) or `STARNEST_IPV4_ONLY=1`; on Windows PowerShell use `$env:STARNEST_NO_PROXY="1"` |
 | PARSEC error "did not return an output file" | CMD server busy or rejected the parameters | read the message in the tracker; check `logAge` (6.6 to 10.13) and `[M/H]`; retry after a minute |
-| "Missing required columns" | The CSV lacks columns from section 9.1 | export all of them from VizieR |
-| Upload refused | File larger than 50 MB | raise `MAX_UPLOAD_MB` in `starnest/api.py` |
+| "Missing required columns" | The CSV lacks columns from section 9.1 | download the file again with all of them (sections 9.2 and 9.3) |
+| A DR4 file is shown as DR3 | The export has no column that exists only in DR4 | download it again with `tentative_parallax_bias` and `unreliable_astrometry` (section 9.3), or set Release to DR4 |
+| "INCOMPLETE FILE?" | The number of rows equals a query limit, or one side of the field is empty | repeat the query without a row limit |
+| Upload refused | File larger than 50 MB | download only the columns of section 9 and a limited parallax range, or set `STARNEST_MAX_UPLOAD_MB=200` before starting your own copy (at most 250 000 stars) |
 
 ---
 
@@ -159,12 +199,13 @@ Work from left to right: every tab uses the result of the tab before it. A `?` n
 
 ### 4.1 Membership
 
-1. Drop the Gaia CSV (up to 50 MB). The release (DR3 or DR4) is recognised from the columns; you can force it. A warning appears when the download was cut.
+1. Drop the Gaia CSV (up to 50 MB). The release (DR3 or DR4) is recognised from the columns and shown in a badge with the epoch and the parallax correction. A warning appears when the download was cut.
 2. Type the distance of the cluster (`Dist Lit`). Leave `Half Width` empty: it is calculated from the file (section 10.1).
 3. Press **Run GMM Analysis**.
 
 | Feature | What it does |
 |---|---|
+| Gaia release panel | Release: auto, DR3 or DR4. Parallax correction: auto, per-star bias, none. For DR4 also: DR4 cuts or DR3-equivalent cuts, drop unreliable stars, keep unvetted stars (section 9.4) |
 | Quality cuts | limits on RUWE, gofAL, proper-motion errors, parallax S/N and visibility periods; the preset follows the release |
 | GMM components, optimizer, cutoff, parallax zero-point | control of the mixture fit; `Auto` chooses the number of Gaussians with the BIC |
 | Window line under the button | the window used, where its half width comes from, and a warning when it cuts part of the cluster |
@@ -351,7 +392,7 @@ pip install -e ".[api]"
 python -m starnest run config.yaml [--out DIR] [--only NAME ...]
 ```
 
-`config.yaml` has `output_dir`, `steps`, `defaults` (one dict per step: gmm, cmd, imf, binaries, velocities, dynamics, isofit) and `clusters` (name, csv, optional per-step overrides). See `examples/config.example.yaml`. Per cluster it writes the member / extinction / isochrone / IMF / binary CSVs (`index=False`), PDF + PNG figures and `<name>_report.pdf` (one A4 page, warnings included). Per run it writes `summary.csv` (N, d, E(B-V), logAge, Gamma, sigma_Gamma, MSR, v_out, sigma_1D plus status, isochrone source, isochrone passbands (`photsys`), warnings) and `run_manifest.json` (parameters, package versions, SHA-256 of every input and of the grid). The CLI calls the same FastAPI app in-process, so its numbers are the web page's numbers. Exit code 0 = all ok, 1 = a cluster or step failed (others still written), 2 = config error.
+`config.yaml` has `output_dir`, `steps`, `defaults` (one dict per step: gmm, cmd, imf, binaries, velocities, dynamics, isofit) and `clusters` (name, csv, optional per-step overrides). See `examples/config.example.yaml` (one DR3 and one DR4 cluster). Keys per cluster that concern the release: `release: auto|DR3|DR4`, `plx_correction: auto|bias_column|none`, `phot_offset: none|dr3_equivalent`, `gmm: {quality_preset: release|dr3}` (section 9.4). Per cluster it writes the member / extinction / isochrone / IMF / binary CSVs (`index=False`), PDF + PNG figures and `<name>_report.pdf` (one A4 page, warnings included). Per run it writes `summary.csv` (N, d, E(B-V), logAge, Gamma, sigma_Gamma, MSR, v_out, sigma_1D plus status, isochrone source, isochrone passbands (`photsys`), warnings) and `run_manifest.json` (parameters, package versions, SHA-256 of every input and of the grid). The CLI calls the same FastAPI app in-process, so its numbers are the web page's numbers. Exit code 0 = all ok, 1 = a cluster or step failed (others still written), 2 = config error.
 
 Figures for a journal: add `paper_figures: {journal: mnras, width: single, formats: [pdf, eps]}` to the config (top level).
 
@@ -371,26 +412,16 @@ Writes `data/parsec_grid.parquet`: logAge 6.6-10.1 (step 0.05) x [M/H] -0.5..+0.
 
 `.gitignore` keeps `data/` out of the repository except the two grid files, so you can commit the finished grid (needed if the Streamlit app should not call CMD).
 
-### 7.3 Examples and cross-verification against the literature
-
-`examples/` holds the batch config template, a literature-table template and `verify.py`. No expected outputs are committed: age, E(B-V), masses and the mass-function slope depend on the isochrone, so they are only meaningful when produced with the real PARSEC grid (section 7.2) on your machine. See `examples/README.md` for the run order.
-
-```
-python -m starnest run my_config.yaml --out starnest_output
-python examples/verify.py starnest_output/summary.csv my_literature_table.csv
-```
-
-`verify.py` compares your run with a literature table **you** supply (it never uses StarNest's own earlier output as the reference), using tolerances fixed in the `GLOBAL CONFIGURATION` block at the top of the script; it exits 1 if any checked value is outside its tolerance or missing.
-
 ---
 
 ## 8. Using the package from Python
 
 ```python
 from starnest import gmm as GMM, kinematics as KIN, imf as IMF
+from starnest.gaia_release import load_gaia_csv
 
-raw   = GMM.load_raw("UPK545.csv")
-clean = GMM.apply_quality_cuts(raw)                                   # section 10.1 cuts
+raw, info = load_gaia_csv("UPK545.csv")                               # DR3 or DR4; info: release, epoch, parallax correction, warnings
+clean = GMM.apply_quality_cuts(raw, GMM.quality_for(info["release"])) # cuts of that release (section 9.4)
 hw    = GMM.auto_half_width(clean, 341.0)["half_width"]                # or type your own half width in pc
 res   = GMM.run_gmm(clean, distance_lit_pc=341.0, half_width_pc=hw, optimizer="converged")
 print(res.k, res.summary["n_members"])                                # chosen K, members
@@ -402,48 +433,143 @@ imf = IMF.compute_imf(masses)                                         # masses: 
 print(imf.chi2)                                                       # reduced chi^2 per model
 ```
 
-Stage 2-3 functions (`apply_extinction`, `get_parsec`, `fit_quality`) are in `starnest.extinction_isochrone`; without the local grid they need internet access. Install from a clone with `pip install -e ".[api]"`: the web page and its assets are read from the repository folder (set `STARNEST_ROOT` to use another folder).
+`GMM.save_members`, `EXT.save_outputs`, `IMF.save_imf` and `BIN.save_binaries` write the tables of the other steps in the same way. Stage 2-3 functions (`apply_extinction`, `get_parsec`, `fit_quality`) are in `starnest.extinction_isochrone` (`EXT`), the mass of binaries in `starnest.binaries` (`BIN`); without the local grid they need internet access. Install from a clone with `pip install -e ".[api]"`: the web page and its assets are read from the repository folder (set `STARNEST_ROOT` to use another folder).
 
 ---
 
-## 9. Input data and workflow
+## 9. Gaia DR3 and DR4: data, differences, workflow
 
-### 9.1 Input data
+| | Gaia DR3 | Gaia DR4 |
+|---|---|---|
+| Published | 13 June 2022 | 2 December 2026 |
+| Observations used | 34 months | 66 months |
+| Reference epoch of positions | J2016.0 | J2017.5 |
+| Sources | 1.81 billion | 2.8 billion; 2.0 billion of them in the main table `gaia_source` |
+| Typical parallax error, G = 9 to 14 / G = 20 | 0.02-0.03 / 0.5 mas | 0.01 / 0.4 mas |
+| Typical proper-motion error, G = 9 to 14 / G = 20 | 0.02-0.03 / 0.5 mas/yr | 0.005 / 0.2 mas/yr |
+| Radial velocities | 34 million | 85 million reliable ones |
+| Parallax bias | no column; StarNest applies nothing by itself, you can type the average of -0.017 mas [4] | column `tentative_parallax_bias` for each star, subtracted by StarNest |
 
-The input is a Gaia DR3 CSV exported from VizieR (catalogue `I/355/gaiadr3`) with these columns (names as VizieR writes them):
+Sources: [2], [3], [25], [26] and the ESA pages for [DR3](https://www.cosmos.esa.int/web/gaia/dr3) and [DR4](https://www.cosmos.esa.int/web/gaia/dr4). `source_id` is **not** the same in the two releases; use the archive table `dr3_neighbourhood` to match stars.
 
-| Column | Meaning | Unit | Used in |
+### 9.1 Columns
+
+One CSV file with the stars of one sky field. StarNest reads two families of names and uses the left one inside.
+
+| VizieR (DR3) | Gaia Archive (DR3, DR4) | Meaning | Unit | Needed for |
+|---|---|---|---|---|
+| `Source` | `source_id` | Identifier | - | your own cross-matches |
+| `RA_ICRS`, `DE_ICRS` | `ra`, `dec` | Sky position (ICRS) | deg | extinction, kinematics, sky plots |
+| `Plx`, `e_Plx` | `parallax`, `parallax_error` | Parallax and its error | mas | **required** |
+| `pmRA`, `e_pmRA`, `pmDE`, `e_pmDE` | `pmra`, `pmra_error`, `pmdec`, `pmdec_error` | Proper motion (RA includes cos Dec) and errors | mas/yr | **required** |
+| `Gmag`, `BP-RP` | `phot_g_mean_mag`, `bp_rp` | G magnitude and colour (Vega) | mag | **required** |
+| `BPmag`, `RPmag` | `phot_bp_mean_mag`, `phot_rp_mean_mag` | BP and RP magnitudes | mag | extinction, binaries |
+| `RUWE`, `gofAL`, `Nper` | `ruwe`, `astrometric_gof_al`, `visibility_periods_used` | Quality of the astrometric solution | - | **required** (quality cuts) |
+| `RV`, `e_RV` | `radial_velocity`, `radial_velocity_error` | Radial velocity | km/s | perspective correction, orbit |
+| `epsi` | `astrometric_excess_noise` | Extra scatter of the solution | mas | velocities |
+| `E(BP/RP)` | `phot_bp_rp_excess_factor` (DR3) | Test for unreliable colours | - | isochrone fit |
+| `e_Gmag`, `e_BPmag`, `e_RPmag` | `phot_g_mean_flux_over_error`, same for `bp`, `rp` | Magnitude errors | mag / ratio | weights in the binary step |
+| - | `tentative_parallax_bias` (DR4) | Parallax bias of the star | mas | parallax correction |
+| - | `unreliable_astrometry` (DR4) | Flag of a poor solution | true / false | quality cut |
+| - | `ag`, `ebpminrp`, `mh`, `distance_gspphot` (DR4) | Gaia's own extinction, metallicity, distance | mag, dex, pc | independent check, only reported |
+
+Columns outside this table are kept and ignored. A file with a second table below the first (VizieR, `#Table` line) is read up to that line. The `target_*` and `epoch` columns that the archive adds for a target search are dropped: that `epoch` belongs to the target, not to the data.
+
+### 9.2 Download a DR3 file
+
+**VizieR** (https://vizier.cds.unistra.fr): open catalogue `I/355/gaiadr3`, type the cluster name or coordinates and a radius, tick the columns of section 9.1, set the maximum number of rows to *unlimited* and the output to CSV.
+
+**Gaia Archive** (https://gea.esac.esa.int/archive/): use the query of section 9.3 with `gaiadr3.gaia_source`. Leave out `tentative_parallax_bias`, `unreliable_astrometry`, `ag`, `ebpminrp`, `mh` and `distance_gspphot`; you may add `phot_bp_rp_excess_factor`.
+
+### 9.3 Download a DR4 file
+
+Open the ADQL form of the Gaia Archive (https://gea.esac.esa.int/archive/), paste the query, change the numbers, run it as a job and download the result as CSV.
+
+```sql
+SELECT source_id, ra, dec, parallax, parallax_error, tentative_parallax_bias,
+       pmra, pmra_error, pmdec, pmdec_error,
+       ruwe, astrometric_gof_al, visibility_periods_used, astrometric_excess_noise, unreliable_astrometry,
+       phot_g_mean_mag, phot_bp_mean_mag, phot_rp_mean_mag, bp_rp,
+       phot_g_mean_flux_over_error, phot_bp_mean_flux_over_error, phot_rp_mean_flux_over_error,
+       radial_velocity, radial_velocity_error, ag, ebpminrp, mh, distance_gspphot
+FROM gaiadr4.gaia_source
+WHERE 1 = CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', 346.394, 49.380, 0.65))
+  AND parallax BETWEEN 0.9 AND 3.5
+```
+
+The numbers are for UPK 185: centre RA and Dec and radius of the field in degrees; parallax in mas, about 0.5 to 2 times 1000 / distance in pc.
+
+| Advice | Reason |
+|---|---|
+| No `TOP` and no row limit | a cut-off result is an arbitrary part of the field; StarNest warns when it sees one |
+| Keep the field and the parallax range clearly wider than the cluster | field stars on all sides are needed to separate the cluster and to calculate the half width and the completeness. Beyond about 1.5 kpc take 0.3 to 2 times 1000 / distance |
+| Take the columns above, not `SELECT *` | one star needs about 0.3 kB, so 50 MB hold about 160 000 stars; with all columns it is far fewer |
+| Keep `tentative_parallax_bias` and `unreliable_astrometry` | they tell StarNest that the file is DR4. Without any DR4 column the file looks like DR3: set Release to DR4 by hand; the parallaxes then stay uncorrected (distances about 2 % too large at 325 pc) |
+| Do not save the CSV with Excel | Excel keeps 15 digits and damages the 19-digit `source_id` |
+
+### 9.4 What StarNest does differently
+
+Everything in this table happens automatically. The last column says how to change it: on the page (panel "Gaia release" unless noted), in a single file, in a batch config.
+
+| Step | DR3 file | DR4 file | Change it |
 |---|---|---|---|
-| `RA_ICRS`, `DE_ICRS` | Sky position (ICRS) | deg | extinction, kinematics, sky plots |
-| `Plx`, `e_Plx` | Parallax and its error | mas | distance, quality cut, GMM, kinematics |
-| `pmRA`, `pmDE`, `e_pmRA`, `e_pmDE` | Proper motion (RA includes cos Dec) and errors | mas/yr | quality cut, GMM, kinematics |
-| `Gmag`, `BPmag`, `RPmag`, `BP-RP` | Gaia magnitudes and colour (Vega) | mag | CMD, extinction |
-| `RUWE`, `gofAL`, `Nper` | Astrometric quality flags | - | quality cut |
+| Release | VizieR names, or archive names without a DR4 column | archive names with a DR4 column; also a table that StarNest saved from a DR4 file | Release; `--release`; `release:`. A choice that contradicts the columns is refused |
+| Parallax | as published | `Plx = parallax - tentative_parallax_bias` for each star; the published value stays in `Plx_raw`; stars without a bias value stay as they are and are counted | Parallax correction; `--plx-correction`; `plx_correction:`. Constant zero-point for both releases: `Plx ZP` (DR3 average about -0.017 mas [4]) |
+| `RUWE` | < 1.6 | < 1.4 | quality cuts; `--ruwe-max`; `gmm: {ruwe_max: }` |
+| `Nper` | > 10 | > 19 (10 x 66 / 34 months) | quality cuts; `--nper-min`; `gmm: {nper_min: }` |
+| Proper-motion error, parallax S/N, `gofAL` | < 0.1 mas/yr, > 5, < 3 | the same. The smaller DR4 errors let fainter stars pass | quality cuts; `--e-pm-max`, `--plx-snr-min`, `--gofal-max` |
+| Stars flagged `unreliable_astrometry` | no such flag | dropped | "drop unreliable"; `gmm: {drop_unreliable: false}` |
+| Stars without a quality solution (`RUWE` empty or `Nper` = 0) | dropped by the cuts | kept when their errors are small, marked `Quality_flag = unvetted`; used for membership, masses and mass segregation, not for velocities | "keep unvetted"; `gmm: {keep_unvetted: false}` |
+| Isochrone passbands | Gaia EDR3 (same as DR3) | Gaia DR4, from CMD 3.9 | "Isochrone passbands" on the Isochrone tab; `--photsys`; `cmd: {photsys: }` |
+| Magnitudes | as published | as published. Option: shift to the DR3 scale (G 0.018, BP 0.012, RP 0.005 mag, for G < 18; measured in the field of UPK 545); the isochrone then uses the EDR3 passbands | `gaia_file.py --phot-offset`; `phot_offset: dr3_equivalent` |
+| Magnitude errors | `e_Gmag`, `e_BPmag`, `e_RPmag` when the file has them | from the `flux_over_error` columns | - |
+| Unreliable colours | BP > 20.3, and the BP/RP excess factor when the file has it | BP > 20.3 | - |
+| Completeness curve | up to G = 20 | up to G = 21 | - |
+| Systematic error of the mean proper motion | not added | 0.0041 mas/yr [26], given as error of the mean velocity | `velocities: {pm_floor: }` |
+| Epoch shown and saved | J2016.0 | J2017.5 | - |
+| Gaia's own extinction, [M/H] and distance | - | medians of the members in the reply of `/api/run-gmm` and in `run_manifest.json` of a batch run | - |
+| Browser-only mode | works | works without the "unvetted" rule and without magnitude errors: use the Python engine for results | - |
 
-**Gaia DR4 files (Gaia Archive export) - preview.** An archive CSV is read as well. The release is detected from the column names (a file with
-`tentative_parallax_bias`, `unreliable_astrometry` or `unreliable_g_photometry` is DR4) and the columns are mapped to the names in the table above
-(`parallax` to `Plx`, `visibility_periods_used` to `Nper`, `astrometric_gof_al` to `gofAL`, `phot_g_mean_mag` to `Gmag`, and so on). `true`/`false`
-flags become 1/0, the `target_*` columns and the archive's `epoch` column (the target's epoch, not the data epoch) are dropped, and
-`/api/upload-raw` answers with `release`, `epoch` and `missing_columns`. An optional `release` form field (`auto`, `DR3`, `DR4`) or a per-cluster
-`release:` key in the batch config forces the release; a value that contradicts the columns is refused with HTTP 400.
+**Why unvetted stars are kept.** In DR4 many bright stars have no quality solution: 79 of 497 stars with G < 14 in the field of UPK 545 (16 %), against 4 of 488 in DR3. Dropping them removes the most massive members.
 
-The per-star parallax bias and the DR4 quality cuts are described below; the isochrone is requested in the DR4 passbands (section 10.3). DR4 results are
-still experimental: the DR3-against-DR4 validation gate did not pass (section 12).
+### 9.5 DR3 or DR4?
 
-A VizieR export that holds a second table (a `#Table` block after the first) is read up to that block only.
+| Aim | Take | Why |
+|---|---|---|
+| Main numbers of a paper | DR3, with DR4 as a second run | the DR3 path is tested, and most published cluster catalogues are based on DR3; DR4 results are experimental until the comparison of section 12 is passed |
+| Faint members, low-mass end of the mass function | DR4 | the same error limits are met by fainter stars |
+| Velocity dispersion, expansion, rotation | DR4, checked against DR3 | proper-motion errors of bright stars are about 5 times smaller. At 500 pc, 0.025 mas/yr are 0.06 km/s and 0.005 mas/yr are 0.012 km/s |
+| Orbit, perspective correction | DR4 | more radial velocities |
+| Comparison with Hunt & Reffert (2023) or other lists from DR2 and DR3 | DR3 | same data, so differences come from the method |
+| Distance | either | type `Plx ZP` = -0.017 for a DR3 file (the default is 0); DR4 is corrected star by star. The two scales then still differ by about 0.008 to 0.009 mas (section 12): add this as a systematic error |
 
-**Gaia DR4 quality rules (Phase 2).** DR3 files run exactly as before (quality preset `DR3` = the original cuts, no parallax correction). A DR4 file gets
-preset `DR4`: RUWE < 1.4, Nper > 19 (DR3's 10 scaled by the 66/34-month baseline), `E_PM_MAX` unchanged, stars flagged `unreliable_astrometry` dropped, and stars
-Gaia gave no quality solution (RUWE missing or Nper = 0) kept but marked `Quality_flag = 'unvetted'` (they count for membership, IMF and mass segregation; the
-velocity fits leave them out). Parallax: if the file has `tentative_parallax_bias`, `Plx = parallax - bias` per star (`Plx_raw` keeps the archive value); without
-that column nothing is applied and a warning is recorded. Config keys per cluster: `plx_correction: auto|bias_column|none`, and `gmm: {quality_preset: dr3}` to run a
-DR4 file with the DR3-equivalent cuts (sensitivity run). Every file is checked for truncation (row count equal to a query limit, or uneven azimuthal density):
-a truncated cone is an arbitrary subset of the sky, so re-export without a row limit. The photometric shift between the releases (`phot_offset: dr3_equivalent`) is off by default; when it is switched on the isochrone goes back to the EDR3 passbands.
+State in the paper: release, epoch, quality cuts, parallax correction, passbands. In a batch run the first four are written to `run_manifest.json`, the passbands to `summary.csv`.
 
-### 9.2 Workflow
+### 9.6 The same cluster in both releases
+
+Use the same centre, radius, distance, age and E(B-V) for both files, so that only the data differ. The third run tells changes of the data from changes of the cuts.
+
+```yaml
+# python -m starnest run both_releases.yaml
+output_dir: both_releases
+defaults:
+  gmm: {distance_lit: 546, half_width: 110}                             # the same window for every run
+  cmd: {age: 8.45, metallicity: 0.01, ebv_mode: fixed, ebv: 0.14}       # the same isochrone input
+clusters:
+  - {name: UPK_185__DR3,        csv: UPK_185_DR3_raw.csv, gmm: {plx_zp: -0.017}, cmd: {plx_zp: -0.017}}              # DR3 zero-point; DR4 is corrected star by star
+  - {name: UPK_185__DR4,        csv: UPK_185_DR4_raw.csv}
+  - {name: UPK_185__DR4_as_DR3, csv: UPK_185_DR4_raw.csv, phot_offset: dr3_equivalent, gmm: {quality_preset: dr3}}   # DR4 data, DR3 cuts and DR3 magnitude scale
+```
+
+`summary.csv` then holds the three runs below each other. Compare the mass function only above the brighter of the completeness limits, and give differences in units of their error **plus** the systematic error of the parallax.
+
+### 9.7 Workflow
 
 ```
-Gaia DR3 CSV (VizieR) or DR4 CSV (Gaia Archive)
+Gaia DR3 CSV (VizieR or Gaia Archive) or DR4 CSV (Gaia Archive)
+   |
+   v
+[0] Release from the column names -> epoch, quality cuts, DR4 parallax correction, check for a cut-off file
    |
    v
 [1] Quality cuts -> distance window -> standardise (pmRA, pmDE, Plx) -> Gaussian Mixture Model
@@ -463,7 +589,7 @@ Gaia DR3 CSV (VizieR) or DR4 CSV (Gaia Archive)
 
 Extinction is applied **once**: either to the isochrone (`reddened`, stars plotted as observed) or to the stars (`intrinsic`, isochrone at A_V = 0). The two are never mixed.
 
-Typical use in the web app: upload the CSV on the **GMM** tab, run the analysis, then open **Isochrone**, **Kinematics** and **IMF**; every tab reads the member table of the previous step, and each stage offers CSV downloads.
+Typical use in the web app: upload the CSV on the **Membership** tab, run the analysis, then open **Isochrone**, **Kinematics** and **IMF**; every tab reads the member table of the previous step, and each stage offers CSV downloads.
 
 ---
 
@@ -473,13 +599,15 @@ Typical use in the web app: upload the CSV on the **GMM** tab, run the analysis,
 
 **Quality cuts** keep stars with a well-behaved astrometric solution. A star must pass all of them.
 
-| Parameter | Default | What it is | How it is used |
-|---|---|---|---|
-| `RUWE_MAX` | 1.6 | Renormalised unit weight error; about 1 for a good single-star fit [3] | keep `RUWE < 1.6` |
-| `E_PMRA_MAX`, `E_PMDE_MAX` | 0.1 mas/yr | Proper-motion uncertainty | keep `e_pmRA < 0.1` and `e_pmDE < 0.1` |
-| `PLX_SNR_MIN` | 5 | Parallax signal-to-noise | keep `Plx / e_Plx > 5` |
-| `GOFAL_MAX` | 3 | Goodness of fit of the along-scan astrometry | keep `gofAL < 3` |
-| `NPER_MIN` | 10 | Number of visibility periods used | keep `Nper > 10` |
+| Parameter | DR3 | DR4 | What it is | How it is used |
+|---|---|---|---|---|
+| `RUWE_MAX` | 1.6 | 1.4 | Renormalised unit weight error; about 1 for a good single-star fit [3] | keep `RUWE <` limit |
+| `E_PMRA_MAX`, `E_PMDE_MAX` | 0.1 mas/yr | 0.1 mas/yr | Proper-motion uncertainty | keep `e_pmRA` and `e_pmDE <` limit |
+| `PLX_SNR_MIN` | 5 | 5 | Parallax signal-to-noise | keep `Plx / e_Plx >` limit |
+| `GOFAL_MAX` | 3 | 3 | Goodness of fit of the along-scan astrometry | keep `gofAL <` limit |
+| `NPER_MIN` | 10 | 19 | Number of visibility periods used | keep `Nper >` limit |
+| `DROP_UNRELIABLE` | - | True | Flag `unreliable_astrometry` | drop flagged stars |
+| `KEEP_UNVETTED` | - | True | Stars without a quality solution | keep them with `Quality_flag = unvetted` (section 9.4) |
 
 **Distance window and GMM.** A Gaussian Mixture Model [14] is fitted in the standardised space (pmRA, pmDE, Plx). The component with the smallest covariance determinant (the tightest blob in proper motion and parallax) is the cluster; every star gets `PMemb`, the posterior probability of belonging to it.
 
@@ -669,18 +797,60 @@ Outputs: x, y, z, distance and `e_Plx/Plx` per star; the residual proper motion 
 | `MF_LABEL_INITIAL`, `MF_LABEL_PRESENT`, `IMF_LOGAGE_SPLIT` | IMF / Present-Day Mass Function, 7.5 | Heading and plot title follow the age: log(age/yr) <= 7.5 -> "Initial Mass Function (IMF)", above -> "Present-Day Mass Function" (stellar evolution and dynamics have modified the observed mass function) | label |
 | `COMPLETENESS_G50`, `COMPLETENESS_W` | 17.2, 0.65 | Illustrative logistic completeness curve; **an assumption**, shown (flagged) only when no measured curve exists | display only |
 
-### 10.6 Web-service and session settings (`starnest/api.py`)
+### 10.6 Velocities, binaries and dynamics (`kinematics.py`, `binaries.py`, `dynamics.py`)
+
+**Velocities**
+
+| Parameter | Default | What it is |
+|---|---|---|
+| `VEL_PLX_MODE` (`plx_mode`) | `star` | `star`: v = 4.74 mu / plx with the parallax of each star; `cluster`: one parallax for all |
+| `PERSPECTIVE_CORRECTION`, `MIN_RV_STARS` | True, 3 | Removes the apparent expansion caused by the radial motion; needs at least 3 stars with radial velocity |
+| `EPSI_MAX` | 1.0 mas | Largest astrometric excess noise; skipped without the column |
+| `N_BOOT_KIN` | 500 | Bootstrap resamples for the errors of v_out, v_az and sigma_1D |
+| `DELTA_BIC_MIN` | 10 | The second, broad group (binaries, non-members) is accepted only when BIC improves by more than this |
+| `MIN_STARS_DISP` | 8 | Fewer stars: no dispersion |
+| `ETA_VIRIAL` | 10 | `sigma_vir^2 = G M / (eta r_hm)` |
+| `PM_ERR_INFLATION` (`pm_err_inflation`) | 1.0 | Factor on the proper-motion errors, for a test: the formal DR4 errors are usually too small by 1.05 to 1.3 [26] |
+
+**Binaries and total mass**
+
+| Parameter | Default | What it is |
+|---|---|---|
+| `F_BIN` (`f_bin`) | 0.5 | Assumed share of binaries in the synthetic cluster |
+| `N_SYNTH`, `N_MC` | 10 000, 50 | Synthetic systems per repeat, number of repeats |
+| `MATCH_MAX_DIST` | 0.5 mag | A star without a closer synthetic system gets no mass |
+| `USE_PHOT_ERRORS`, `PHOT_ERR_FLOOR` | True, 0.01 mag | Distances weighted with the magnitude errors when the file has them |
+| `M_BREAK`, `ALPHA_LOW`, `M_UNSEEN_FLOOR` | 0.5 Msun, 1.3, 0.09 Msun | Extrapolation of the mass function to stars that are too faint to be seen |
+
+**Dynamics**
+
+| Parameter | Default | What it is |
+|---|---|---|
+| `N_MASSIVE` | 5, 10, 20, 40 | Numbers of heaviest stars for Lambda_MSR |
+| `N_RANDOM` | 100 | Random groups of the same size to compare with |
+| `OORT_A`, `OORT_B` | 15.3, -11.9 km/s/kpc | Galactic rotation in the tidal radius |
+| `SIGMA_3D_FACTOR` | sqrt(3) | sigma_1D to the 3-D velocity in the relaxation time |
+| `ORBIT_T_MYR` | 50 Myr | Orbit forward and backward (galpy, MWPotential2014) |
+
+**Membership reliability (`gmm.py`)**: `N_RESAMPLE` = 100 draws within the Gaia errors; HDBSCAN with at least `HDBSCAN_MIN_CLUSTER_SIZE` = 10 stars per group.
+
+### 10.7 Web-service and session settings (`starnest/api.py`)
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `MAX_UPLOAD_MB` | 50 | Largest accepted upload |
+| `MAX_UPLOAD_MB` (`STARNEST_MAX_UPLOAD_MB`) | 50 | Largest accepted upload |
 | `SESSION_MAX`, `SESSION_TTL_S` | 20, 6 h | Visitor sessions kept in memory, and idle time before one is dropped; every visitor has a private state |
 | `STARNEST_NO_PROXY`, `STARNEST_PROXY`, `STARNEST_IPV4_ONLY` | environment variables | Network switches for IRSA and CMD calls: ignore the system proxy, force a proxy URL, use IPv4 only |
 
-### 10.7 Routes of the web service
+### 10.8 Routes of the web service
 
 | Endpoint | Module | What it returns |
 |---|---|---|
+| `POST /api/upload-raw` | `gaia_release.py` | Release, epoch, parallax correction, missing columns, completeness of the file, warnings. Form fields `release`, `plx_correction`, `phot_offset` (section 9.4); a release that contradicts the columns gives HTTP 400 |
+| `POST /api/run-gmm` | `gmm.py` | Members, non-members, window, table over K, completeness curve. `quality_preset: dr3` runs a DR4 file with the DR3 cuts |
+| `POST /api/compute-cmd` | `extinction_isochrone.py` | Extinction, isochrone, star types, masses, fit quality |
+| `POST /api/compute-kinematics` | `kinematics.py` | 3-D positions and motion vectors |
+| `POST /api/compute-imf` | `imf.py` | Mass function, slope, comparison with the models |
 | `POST /api/gmm-diagnostics` | `gmm.py` | HDBSCAN cross-check (Jaccard overlap with the GMM members) and per-star PMemb scatter from `N_RESAMPLE` draws within the Gaia errors |
 | `POST /api/compute-binaries` | `binaries.py` | `MC_Mass`, `MC_CompMass`, `is_binary`, `q` per star (nearest synthetic system in G, BP, RP, `N_MC` repeats) and the cluster mass `M_T`. `is_binary` is a probability under the assumed `F_BIN`, not a detection. `M_T` uses the completeness limit of the mass function: `fit_min_logM` in this request, else the value last set in `/api/compute-imf` (slider), else the measured limit |
 | `POST /api/compute-velocities` | `kinematics.py` | `v = 4.74 mu / plx`, perspective-corrected (Gaia RV), median `v_out` / `v_az` with bootstrap errors, ML `sigma_1D` with an outlier mixture chosen by delta-BIC, virial sigma |
@@ -701,8 +871,8 @@ Everything that needs an isochrone (binaries, dynamics, isochrone fit) requires 
 
 | Service | Address | Used for | Needed when |
 |---|---|---|---|
-| Gaia Archive | https://gea.esac.esa.int/archive/ | Source of a DR4 input CSV | before the app, by you |
-| Gaia DR3 via VizieR [1], [2], [6] | https://vizier.cds.unistra.fr (catalogue `I/355/gaiadr3`) | Source of the input CSV (cone search around the cluster) | before the app, by you |
+| Gaia Archive | https://gea.esac.esa.int/archive/ | Source of a DR4 or DR3 input CSV (section 9.3) | before the app, by you |
+| VizieR [6] | https://vizier.cds.unistra.fr (catalogue `I/355/gaiadr3`) | Source of a DR3 input CSV (section 9.2); values of Hunt & Reffert (2023) on request | before the app, by you; optional in the app |
 | IRSA Dust (SFD) [7], [8] | https://irsa.ipac.caltech.edu/applications/DUST/ ("Upload Table" form; `nph-dust` for one position) | E(B-V) of every member star, or at the cluster centre | stage 2 (internet) |
 | CMD 3.9, PARSEC isochrones [10], [11] | https://stev.oapd.inaf.it/cgi-bin/cmd | Isochrone in Gaia EDR3 (= DR3) or Gaia DR4 photometry | stage 3 (internet) |
 | Streamlit Community Cloud | https://streamlit.io | Hosting of the public app | online use |
@@ -725,72 +895,73 @@ IRSA and CMD are shared public services: the app caches results, spaces its requ
 - `binaries.py` assumes a fixed synthetic binary fraction `F_BIN` = 0.5 with companions drawn from U(0, M_primary), injects no photometric errors into the synthetic cluster, and uses the assumed `F_BIN` (not the fraction measured from the observed stars) in `M_T = M_obs + M_unseen (1 + F_bin q) + M_WD`. The unseen mass is the fitted power law down to 0.5 Msun and a Kroupa slope of 1.3 from there to 0.09 Msun, so `M_T` carries a large systematic error.
 - Results depend on the Gaia zero-point (`PLX_ZP`); the default is 0.
 
-### Gaia DR3 against DR4: Phase 6 validation (v2.2.0) did NOT pass
+### Gaia DR3 against DR4: the comparison did not pass
 
-v2.2.0 adds a Gaia DR4 input path (`starnest/gaia_release.py`: DR4 per-star parallax bias, DR4 quality preset, unvetted-row handling). Before release, six clusters were run on both releases and compared against limits fixed in advance (`phase6_kit/`). **The comparison gate failed. Limits were not moved after seeing the data.**
+Six clusters were run on both releases. The limits for "agreement" were fixed before the runs and not changed afterwards. Each number is the difference between DR3 and DR4 divided by its statistical error. **Three of the six clusters fail in distance and four in velocity dispersion, so StarNest calls its DR4 results experimental.**
 
-| Cluster | d_plx pull (limit 1.0) | sigma_1D pull (limit 1.0) | IMF slope, common mass range (limit 2.0) |
+| Cluster | Distance from parallax (limit 1.0) | Velocity dispersion sigma_1D (limit 1.0) | Slope of the mass function, common mass range (limit 2.0) |
 |---|---|---|---|
 | UBC 52 | 0.84 pass | 0.83 pass | -0.38 pass |
 | UPK 545 | 0.93 pass | 2.04 **fail** | -0.51 pass |
 | Haffner 14 | 2.77 **fail** | 4.36 **fail** | -4.58 **fail** |
-| Melotte 111 | 0.99 pass (marginal) | 0.92 pass | -0.62 pass |
+| Melotte 111 | 0.99 pass (just) | 0.92 pass | -0.62 pass |
 | NGC 2910 | 5.29 **fail** | 2.16 **fail** | -1.19 pass |
 | Ruprecht 147 | 1.25 **fail** | 1.07 **fail** | not computable |
 
-What the failures mean, and what they do not:
+What is known about the failures:
 
-- **Distance.** All six distance pulls are positive: the DR3 distance is the larger one in every cluster. Shared-star tests show a common offset of about 8-9 micro-arcsec between the two releases' calibrated parallaxes, equal to the documented systematics (DR4 8.0, DR3 11.6 micro-arcsec). The gate uses sampling-only errors, so it cannot pass for a cluster whose statistical parallax error is below about 8 micro-arcsec (Haffner 14 at 0.27 mas, NGC 2910, Ruprecht 147). That is a design flaw of the gate, not evidence that either release is wrong; the limit stays as registered and a systematic floor will be pre-registered for a future release. A per-star zero-point option exists as a secondary check only (it was declared before it was run and does not replace the gate); making it the DR3 default is deferred to a future release after an independent test.
-- **Velocity dispersion.** sigma_1D differs mostly through member composition and DR3's roughly 3x larger proper-motion errors (Haffner 14: shared members 0.78 vs 0.65 km/s). Inflating the errors by the documented 1.05-1.3 factor does not close the gap (best case still 2.8 sigma).
-- **Low Galactic latitude (|b| < 5 deg: NGC 2910 b = -1.2, UBC 52 +1.5, Haffner 14 -2.1).** The SFD dust column is the total Galactic column; for NGC 2910 it gives A_V = 5.0 while the CMD prefers 0.75 (literature E(B-V) 0.22). Absolute masses, A_G and isochrone distances there are unreliable, and fixing E(B-V) changes the fitted slopes by 1-2 in Gamma. Treat mass-function slopes of such clusters as relative (DR3 against DR4), not absolute. The API returns `dust_warning` in this regime. The NGC 2910 DR4 isochrone-distance check fails (7.52) in the gate run, which used the SFD column.
-- **Haffner 14.** The CMD likelihood does not constrain age or A_V: BIC keeps falling to the edge of the age grid with the binary fraction pegged at 1.0. The age 8.6 is a frozen literature value; absolute Haffner 14 masses are not trustworthy. `f_bin_pegged` / `fit_valid` flag such fits.
-- **UPK 545.** The pre-registered check against Gaia GSP-Phot extinction failed (A_G 0.204 from the CMD against 0.535 from GSP-Phot, pull -3.3). A free-A_V fit prefers an A_V near 0 (pegged at the lower bound in DR4), so the CMD and GSP-Phot disagree and the cause is unresolved.
-- **Other.** Melotte 111's DR3 IMF completeness limit (G = 10.5) is implausible; its IMF was compared on the common range. Ruprecht 147 was re-run with a +-60 pc distance window after the first run used a window that admitted field stars (configuration error; the first run is archived); its IMF step does not complete (one complete bin).
+- **Distance.** DR3 (zero-point -0.017 mas) gives the larger distance in all six clusters. Stars that are in both member lists show a common offset of about 8 to 9 micro-arcsec between the two calibrated parallax scales, as large as the documented systematic errors (DR4 8.0, DR3 11.6 micro-arcsec). The limits used statistical errors only, so a cluster with a statistical parallax error below about 8 micro-arcsec cannot pass (Haffner 14, NGC 2910, Ruprecht 147). This is a weakness of the limits, not evidence against one of the releases. A later comparison needs a systematic term, fixed in advance.
+- **Velocity dispersion.** The difference comes mostly from different member lists and from the DR3 proper-motion errors, which are about 3 times larger (Haffner 14, common members only: 0.78 against 0.65 km/s). Larger DR4 errors (factor 1.05 to 1.3) do not remove it: 2.8 sigma remain in the best case.
+- **Close to the Galactic plane** (NGC 2910 b = -1.2, UBC 52 b = +1.5, Haffner 14 b = -2.1 deg). The dust map gives the whole Galactic column: A_V = 5.0 for NGC 2910, where the CMD prefers 0.75 and the literature gives E(B-V) = 0.22. Masses, A_G and isochrone distances are then unreliable, and another E(B-V) changes the slope by 1 to 2. Use the slopes of such clusters only to compare DR3 with DR4. The app shows a warning (`dust_warning`). The isochrone distance of NGC 2910 in DR4 also failed its limit (7.52).
+- **Haffner 14.** The CMD fixes neither age nor A_V: the fit runs to the edge of the age range with 100 % binaries (`f_bin_pegged`, `fit_valid`). The age of 8.6 is a literature value; do not use the absolute masses.
+- **UPK 545.** The extinction from the CMD (A_G = 0.204) and from Gaia's GSP-Phot (0.535) disagree by 3.3 sigma; a free fit prefers A_V near 0. The cause is not known.
+- **NGC 2910 and Melotte 111.** The fitted A_V sits at the edge of its range (`av_pegged`), and the DR4 isochrone distance of NGC 2910 changes from 1601 to 1244 pc when [M/H] goes from 0 to 0.20. Agreement with the parallax distance is weak evidence there, because the fit starts from the parallax.
+- **Melotte 111 and Ruprecht 147.** The DR3 completeness limit of Melotte 111 (G = 10.5) is not plausible, so its slope was compared in the common mass range. Ruprecht 147 was run again with a window of +-60 pc, because the first window let field stars in; its mass function has only one complete bin.
 
-- **Isochrone distance is bound-limited in places (exploratory [M/H] re-run, not a re-score).** Re-running the [M/H]-dependent steps with literature [M/H] values (`phase6_kit/phase6_mh_rerun.py`) left membership unchanged and moved d_iso by up to +12 pc for the nearby clusters. For NGC 2910 both releases end with A_V on the upper bound (5.0) and the DR4 d_iso jumps from 1601 to 1244 pc between [M/H] = 0 and 0.20, so the fit has more than one basin in A_V; its agreement with the parallax distance is weak evidence because the distance-modulus prior is tied to the parallax. Melotte 111 ends with A_V on the lower bound. `av_pegged` flags such fits. The pre-registered verdicts above were not changed.
+These runs used the isochrones of CMD 3.8 in the EDR3 passbands for both releases, and the code before the corrections listed in `CHANGELOG.md`. They have not been repeated.
 
-These runs used the EDR3 passbands of CMD 3.8 for both releases and the code before the corrections listed in `CHANGELOG.md`; they have not been repeated. `phase6_kit` keeps `photsys: gaiaEDR3` for both releases, as registered.
-
-Until a gate with pre-registered systematic floors passes, treat DR4 results as experimental and compare DR3 and DR4 outputs on the same members before drawing astrophysical conclusions.
+**Until a new comparison passes:** use DR3 for the main numbers, run DR4 as a second case (section 9.6), and check both on the same members before you interpret a difference.
 
 ---
 
 ## 13. Repository layout
 
 ```
-starnest/                       Python package (pyproject.toml); no UI code, every module can be imported on its own
-  api.py                          FastAPI back end: per-visitor sessions, upload, routes
-  schemas.py                      Pydantic request models (HTTP 400 naming the bad fields)
-  gmm.py                          Stage 1: quality cuts, GMM membership, reliability diagnostics
-  gaia_release.py                 Reads Gaia DR3 (VizieR) and DR4 (Gaia Archive) CSVs; maps them to the column names above
-  extinction_isochrone.py         Stages 2-3: IRSA extinction, PARSEC isochrone, fit quality, likelihood fit
-  ext_law.py                      Colour-dependent Gaia extinction A_G, A_BP, A_RP per A_V (fitted to CMD 3.9)
-  parsec_grid.py                  Local PARSEC grid: read, bilinear interpolation, A_V shift
-  build_grid.py                   One-off download of that grid from CMD 3.9 (one grid per photometric system)
-  kinematics.py                   Stage 4: 3-D map, proper-motion vectors, velocities
-  imf.py                          Stage 5: mass function and model comparison
-  stars.py                        Star types, masses, completeness mass, total mass: rules shared by app, batch and single files
+index.html                      Web page
+assets/
+  css/styles.css                  Style
+  js/app.js                       Page logic, plots, engine for the browser-only mode
+  js/release.js                   Gaia DR3 / DR4: release panel, badge, warnings, DR4 settings
+  js/panels.js                    Panels that need the Python engine (reliability, likelihood fit, velocities, binaries, dynamics)
+  js/plot-tools.js                Plot toolbar, legend spacing, downloads
+  js/footer.js                    Footer and citations
+  js/tailwind-config.js           Colours and fonts
+images/team/                    Team photos
+streamlit_app/                  Entry point for Streamlit Cloud, its bridge to the page, its requirements
+starnest/                       Python package: the engine of the web app, the batch runs and the single files
+  api.py, schemas.py              Web service: routes, private session of each visitor, checks of the input
+  gaia_release.py                 Reads DR3 and DR4 files, DR4 corrections, check for cut-off files
+  gmm.py                          Quality cuts, membership, distance window, completeness, reliability
+  extinction_isochrone.py         Dust, PARSEC isochrone, fit quality, likelihood fit
+  ext_law.py                      Colour-dependent Gaia extinction
+  parsec_grid.py, build_grid.py   Local isochrone grid: use and download
+  stars.py                        Star types, masses, completeness mass, total mass
+  kinematics.py                   3-D map, motion vectors, velocities
+  binaries.py                     Masses of binaries, total mass
+  dynamics.py                     Mass segregation, tidal radius, relaxation time, orbit
+  imf.py                          Mass function
   paper_figures.py                Figures for MNRAS and the AAS journals
-  steps/                          One file per processing step with run() and a terminal command (section 5)
-  binaries.py, dynamics.py        Binary-aware masses; mass segregation, tidal radius, relaxation time, orbit
-  cli.py, report.py               Batch runner; figure export and one-page report
-standalone/                     The same steps as single files that need nothing else (generated, section 5)
+  cli.py, report.py               Batch runs, summary figures, one-page report
+  steps/                          The steps as terminal commands; source of standalone/
+standalone/                     The same steps as single files that need nothing else (section 5)
 tools/build_standalone.py       Makes standalone/ from starnest/steps/
-index.html                      Web page (markup)
-assets/                         css/styles.css; js/plot-tools.js (spacing of toolbar, title and legend, picture download); js/app.js (page logic, plots, in-browser fallback engine); js/panels.js (Python-only panels); js/release.js (Gaia DR3 / DR4: release selector, badge, warnings, DR4 cuts, Archive-column aliases for the in-browser engine);
-                                js/footer.js (footer, citation modal); js/tailwind-config.js
-images/team/                    Team photos (file name = member name)
-streamlit_app/                  Streamlit Community Cloud entry point, bridge and its requirements
-tests/                          pytest suite (runs offline)
-phase4_kit/, phase6_kit/        Pre-registered DR3-against-DR4 validation scripts and diagnostics (section 12); not needed to run the app
-examples/                       Batch config, literature table template, verify.py (section 7.3)
-.github/workflows/ci.yml        pytest + ruff on every push
-pyproject.toml                  Package metadata and dependencies (extras: api, orbit, dust, dev); ruff and pytest settings
-requirements.txt                `-e .[api]`: the same dependencies, for tools that look for this file name
-CITATION.cff, .zenodo.json      Citation metadata (GitHub "Cite this repository") and Zenodo archive metadata
-CHANGELOG.md                    Release notes (2.2.0, 1.1.0, 1.0.0)
-SECURITY.md                     Security policy (GitHub shows it under the Security tab and next to the README)
-LICENSE                         MIT licence
+examples/config.example.yaml    Template for a batch run (section 7.1)
+tests/                          Automatic tests (section 14); not needed to run StarNest
+.github/workflows/ci.yml        Runs the tests on every push
+pyproject.toml                  Package data, dependencies (extras: api, orbit, dust, dev)
+requirements.txt                The same dependencies for tools that look for this file
+CITATION.cff, .zenodo.json      Citation data for GitHub and Zenodo
+CHANGELOG.md, LICENSE, SECURITY.md
 ```
 
 ---
@@ -799,13 +970,14 @@ LICENSE                         MIT licence
 
 ```
 pip install -e ".[api]" pytest ruff
-pytest -q          # offline; galpy tests skip when galpy is absent
+pytest -q                               # offline; tests for galpy are skipped when it is not installed
 ruff check .
+python tools/build_standalone.py --check
 ```
 
-GitHub Actions (`.github/workflows/ci.yml`) runs both on every push.
+GitHub Actions (`.github/workflows/ci.yml`) runs all three on every push. `python tests/browser_check.py` (needs Playwright with Chromium) also clicks through the page with a DR3 and a DR4 file.
 
-What the tests cover, among others: the single files give the same members, masses, slope, total mass, velocities and dynamics as the web routes; the files of `standalone/` are up to date (`python tools/build_standalone.py --check`); the figures have the width, letter size, line width and embedded fonts of section 6.
+What the tests cover, among others: both releases and both families of column names; the DR4 parallax correction and quality cuts; clusters with known members, slope, velocities and masses; the single files give the same numbers as the web app; the figures have the width, letter size, line width and embedded fonts of section 6; every file and section named in this README exists.
 
 ---
 
@@ -826,7 +998,7 @@ What the tests cover, among others: the single files give the same members, mass
 
 **Paper.** Our photometric and kinematic study of six open clusters (Haffner 14, Melotte 111, NGC 2910, Ruprecht 147, UBC 52, UPK 545) is in preparation and has no journal reference or DOI yet. It is listed under `references` in `CITATION.cff` as an unpublished working paper and is not the preferred citation. When it is published, move it to `preferred-citation`.
 
-**Data and models.** Cite the data and model papers of the stages you use (section 17): Gaia [1-5], PARSEC [10-12], the dust map [7-8] and the cluster reference COCD [20].
+**Data and models.** Cite the data and model papers of the stages you use (section 17): Gaia [1-5], for DR4 also [25, 26], PARSEC [10-12], the dust map [7-8] and the cluster reference COCD [20].
 
 ### Relation to Almeida et al. (2023)
 
@@ -870,3 +1042,5 @@ Results from StarNest are therefore not expected to reproduce numbers published 
 22. Bonifacio P., Monai S., Beers T. C., 2000, AJ 120, 2065 (dust in front of a source from the total SFD column, h = 125 pc).
 23. Green G. M. et al., 2019, ApJ 887, 93 (Bayestar19 three-dimensional dust map).
 24. Alonso-Santiago J. et al., 2021, A&A 656, A149 (Stock 2: reddening, age and [Fe/H] from spectroscopy).
+25. Gaia Collaboration, 2026, arXiv:2612.06191 (Gaia DR4: content and properties).
+26. Hernandez J. et al., 2026, arXiv:2612.03167 (Gaia DR4: the astrometric solution; parallax bias, proper-motion systematics).

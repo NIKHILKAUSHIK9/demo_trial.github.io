@@ -1,10 +1,10 @@
-"""Phase 5 end-to-end (real Chromium via Playwright). NOT collected by pytest (name does not start with test_); run:
-    python tests/e2e_phase5.py            # exit 0 = every check passed, 1 = at least one failed
+"""End-to-end check of the page in a real browser (Chromium via Playwright). NOT collected by pytest (name does not start with test_); run:
+    python tests/browser_check.py           # exit 0 = every check passed, 1 = at least one failed
 TERMINOLOGY: E2E = drive the real page; forced mismatch = release selector set to DR3 while the file is DR4 (or the reverse); browser-only = the
 Python back end is blocked, so the in-browser engine answers (the DR4 aliases are what lets it read an Archive-named file).
 WORKFLOW: start the app (uvicorn) -> case A DR3 file -> case B DR4 file -> case C forced mismatch both ways (file refused, message shown, nothing loaded)
 -> case D DR4 file with the back end blocked (aliases + approximate-engine warning, GMM still runs) -> print PASS / FAIL per check.
-Gate (planner Phase 5): A and B pass end to end AND C shows a mismatch warning."""
+Passed when A and B work end to end AND C shows a mismatch warning."""
 # ===================== GLOBAL CONFIGURATION =====================
 import os
 import subprocess
@@ -159,7 +159,7 @@ def main():
     finally:
         srv.terminate()
     ok = all(results)
-    print(f"\n{sum(results)}/{len(results)} checks passed -> {'GATE PASS' if ok else 'GATE FAIL'}")
+    print(f"\n{sum(results)}/{len(results)} checks passed -> {'PASS' if ok else 'FAIL'}")
     return 0 if ok else 1
 
 

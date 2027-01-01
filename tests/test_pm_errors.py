@@ -1,4 +1,4 @@
-"""Phase 4 (kinematics systematics): PM floor, PM error inflation, epoch label.
+"""Proper-motion systematics: PM floor, PM error inflation, epoch label.
 TERMINOLOGY: pm_floor = correlated systematic PM uncertainty (mas/yr), reported on the cluster MEAN velocity (sys_mean_kms); sigma_1d_floor_indep_kms =
 worst-case refit that treats the floor as an independent per-star error (a bound that can only lower sigma); pm_err_inflation = factor on e_pm.
 WORKFLOW: same member table, vary one option, require the documented effect and that nothing else moves."""
@@ -67,7 +67,7 @@ def test_epoch_table():
     assert R.EPOCH['DR4'] == 2017.5 and R.EPOCH['DR3'] == 2016.0
 
 
-# ----------------------------- Phase 4 completion: sourced DR4 floor, RUWE inflation option -----------------------------
+# ----------------------------- DR4 floor from the literature, RUWE inflation option -----------------------------
 def test_dr4_epoch_takes_the_sourced_floor_and_dr3_stays_off():
     d4, d3, off = run(epoch=2017.5), run(epoch=2016.0), run(epoch=2017.5, pm_floor=0.0)
     assert d4['pm_floor_mas_yr'] == K.PM_FLOOR_BY_EPOCH[2017.5] == 0.0041

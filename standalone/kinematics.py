@@ -77,7 +77,7 @@ PERSPECTIVE_CORRECTION = True
 N_BOOT_KIN = 500                # bootstrap resamples for median v_out / v_az and for sigma_1D
 KIN_BOOT_SEED = 42
 PM_FLOOR_MAS_YR = 0.0           # default floor for a file whose epoch has no entry below (DR3: 0 = off; the DR3 value ~0.023 was never sourced, so it is not applied)
-PM_FLOOR_BY_EPOCH = {2017.5: 0.0041}   # Gaia DR4 (epoch J2017.5): RMS of the DR4 quasar proper-motion systematics at >1 deg smoothing = 4.1 uas/yr (Lindegren+2026,
+PM_FLOOR_BY_EPOCH = {2017.5: 0.0041}   # Gaia DR4 (epoch J2017.5): RMS of the DR4 quasar proper-motion systematics at >1 deg smoothing = 4.1 uas/yr (Hernandez+2026,
                                        # arXiv 2612.03167, Sect. 7.5 / Table 12; 3.2 at >10 deg, 3.5 at >5 deg). Cluster scales (< 1 deg) are NOT tabulated there
                                        # (angular covariance: its Appendix E, not read), so this is the sourced scale nearest to a cluster, not a cluster-scale value.
 PM_ERR_INFLATION = 1.0          # multiplies the catalogue e_pmRA / e_pmDE; 1 = as published. DR4 validation text: uncertainties can be underestimated by up to ~4x (calibrate with RUWE)

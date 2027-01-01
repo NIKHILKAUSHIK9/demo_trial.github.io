@@ -327,29 +327,6 @@
       return rows;
     }
 
-    // Isochrone upload (PARSEC download or processed CSV): colour + absolute G, optional age/label selection
-    function parseIsochroneRows(rows, logAge) {
-      if (!rows.length) return null;
-      let sel = rows;
-      const ages = [...new Set(rows.map(r => getVal(r, ['logAge', 'logage', 'log_age'])).filter(Number.isFinite))];
-      let usedAge = null;
-      if (ages.length > 1 && Number.isFinite(logAge)) {
-        usedAge = ages.reduce((b, a) => Math.abs(a - logAge) < Math.abs(b - logAge) ? a : b);
-        sel = rows.filter(r => Math.abs(getVal(r, ['logAge', 'logage', 'log_age']) - usedAge) < 1e-6);
-      } else if (ages.length === 1) usedAge = ages[0];
-      if (sel.some(r => Number.isFinite(getVal(r, ['label'])))) {
-        sel = sel.filter(r => { const l = getVal(r, ['label']); return !Number.isFinite(l) || l <= 3; });
-      }
-      const color = [], mag = [];
-      sel.forEach(r => {
-        let c = getVal(r, ['bp-rp_corr', 'BP-RP', 'color', 'bprp']);
-        if (!Number.isFinite(c)) c = getVal(r, ['G_BPmag', 'G_BP']) - getVal(r, ['G_RPmag', 'G_RP']);
-        const m = getVal(r, ['M_G_corr', 'M_G', 'Gmag', 'mag']);
-        if (Number.isFinite(c) && Number.isFinite(m)) { color.push(c); mag.push(m); }
-      });
-      return color.length ? { color, mag, source: 'custom', logAge: usedAge } : null;
-    }
-
     function getVal(row, candidates) {
       for (const key of candidates) {
         if (row[key] !== undefined && row[key] !== '' && !Number.isNaN(Number(row[key]))) {

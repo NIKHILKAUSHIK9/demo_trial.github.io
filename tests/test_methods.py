@@ -339,7 +339,7 @@ def test_new_endpoints_end_to_end(api):
     assert i.status_code in (200, 400)
 
 
-def test_existing_routes_unchanged_after_phase1(api):
+def test_existing_routes_unchanged(api):
     c, main = api
     assert c.get('/api/health').status_code == 200
     r = c.post('/api/compute-kinematics', json=dict(filename=main.MEMBERS_NAME))
@@ -347,7 +347,7 @@ def test_existing_routes_unchanged_after_phase1(api):
 
 
 def test_wide_dm_prior_lets_the_cmd_set_the_distance():
-    """Phase 3: with the default 0.05 mag prior a wrong parallax distance (here +0.5 mag) drags the fit; a 1 mag prior lets the CMD win."""
+    """With the default 0.05 mag prior a wrong parallax distance (here +0.5 mag) drags the fit; a 1 mag prior lets the CMD win."""
     syn, iso = _cmd_cluster()
     wrong = DM_TRUE + 0.5
     narrow = E.fit_isochrone_likelihood(syn, iso, wrong, None, 'free')

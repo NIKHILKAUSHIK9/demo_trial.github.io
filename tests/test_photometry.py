@@ -1,4 +1,4 @@
-"""Planner Phase 3 tests: DR4 photometry (optional DR3-scale offset, per-band errors, error-aware binary matching, GSP-Phot cross-check).
+"""DR4 photometry (optional DR3-scale offset, per-band errors, error-aware binary matching, GSP-Phot cross-check).
 TERMINOLOGY: flux_over_error = flux S/N; sigma_mag = 1.0857 / S/N; offset = DR4-minus-DR3 shift subtracted from DR4 magnitudes; GSP-Phot = Gaia's
 per-star astrophysical parameters (ag, ebpminrp, mh, distance_gspphot).
 WORKFLOW: build a DR4-like frame with S/N and GSP columns -> check each new function alone -> check the DR3 path is untouched -> check the API / CLI carry it."""

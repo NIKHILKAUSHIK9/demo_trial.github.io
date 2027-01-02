@@ -41,23 +41,28 @@ PAPER_FORMATS = ('pdf', 'eps', 'tiff', 'png')
 def hunt_reffert_prefill(name: str, catalog: str = HR_VIZIER_CATALOG, timeout_s: int = 30) -> dict:
     """Look a cluster up in the Hunt & Reffert (2023) catalogue to prefill literature PM / parallax / distance.
     TERMINOLOGY: prefill = values offered to the user as starting inputs (distance_lit, lit_pm, lit_plx), never applied silently.
-    WORKFLOW: 1) astroquery Vizier query by cluster name; 2) read the first row, trying the likely column names; 3) return a dict with
-    whichever of pmRA, pmDE, plx, distance_pc were found. Needs internet + astroquery; raises RuntimeError otherwise.
-    NOTE: the catalogue's column names were NOT verified against a live query here; unknown columns are reported in 'missing'."""
+    WORKFLOW: 1) astroquery Vizier query by cluster name (file-style names such as UPK_545 -> UPK 545, as the catalogue writes them; the name as typed is the
+    second try); 2) first row of the table of CLUSTERS (the one with the distance column: the table of member stars has a Name, pmRA, pmDE and Plx too); 3) return a dict
+    with pmRA, pmDE, plx, distance_pc. Needs internet + astroquery; raises RuntimeError otherwise. Columns that are not found are listed in 'missing'."""
     try:
         from astroquery.vizier import Vizier
     except ImportError as e:
         raise RuntimeError(f'astroquery is not installed: {e}')
     v = Vizier(columns=['**'], row_limit=5)
     v.TIMEOUT = timeout_s
-    try:
-        tabs = v.query_constraints(catalog=catalog, Name=name)
-    except Exception as e:                                  # network / service errors differ widely between astroquery versions
-        raise RuntimeError(f'Hunt & Reffert lookup failed: {e}')
-    if not tabs or len(tabs[0]) == 0:
-        raise RuntimeError(f"No row for '{name}' in {catalog}.")
-    row = tabs[0][0]
-    names = set(tabs[0].colnames)
+    dist_cols, tab = ('dist50', 'Dist50', 'Dist', 'distance'), None
+    typed = name.strip()
+    for n in dict.fromkeys((' '.join(typed.replace('_', ' ').split()), typed)):
+        try:
+            tabs = v.query_constraints(catalog=catalog, Name=n)
+        except Exception as e:                              # network / service errors differ widely between astroquery versions
+            raise RuntimeError(f'Hunt & Reffert lookup failed: {e}')
+        tab = next((t for t in tabs or [] if len(t) and any(c in t.colnames for c in dist_cols)), None)
+        if tab is not None:
+            break
+    if tab is None:
+        raise RuntimeError(f"No cluster '{typed}' in {catalog}. The catalogue lists each cluster under one name only (UBC 171 is there as UPK 185): try another name of this cluster.")
+    row, names = tab[0], set(tab.colnames)
     def num(v):                                                    # masked / text cells -> NaN instead of crashing
         try:
             return float(v)
@@ -65,7 +70,7 @@ def hunt_reffert_prefill(name: str, catalog: str = HR_VIZIER_CATALOG, timeout_s:
             return float('nan')
     pick = lambda *cands: next((num(row[c]) for c in cands if c in names and np.isfinite(num(row[c]))), None)
     out = dict(pmRA=pick('pmRA', 'pmRA_', 'pmra'), pmDE=pick('pmDE', 'pmDE_', 'pmdec'), plx=pick('plx', 'Plx', 'parallax'),
-               distance_pc=pick('Dist', 'dist50', 'Dist50', 'distance'))
+               distance_pc=pick(*dist_cols))
     out['missing'] = [k for k, v_ in out.items() if v_ is None]
     return out
 

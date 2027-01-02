@@ -10,10 +10,10 @@ const WORKSPACE_PAGES   = { membership: 'Membership', isochrone: 'Isochrone', ki
 
 // Software authors / title: keep identical to CITATION.cff and .zenodo.json. The paper is unpublished, so it is an @unpublished entry with a
 // note and no journal, volume or DOI; its title and author order must match CITATION.cff `references` (tests/test_metadata.py enforces both).
-const BIBTEX_REPO = `@software{starnest_github_2026,
+const BIBTEX_REPO = `@software{starnest_github_2027,
   author       = {Kaushik, Nikhil and Basur, Pryanshu and {Monu} and Prasad, Shruti and Panwar, Neelam and Kundu, Richa},
   title        = {{StarNest: Open-Source Web Pipeline for Open Star Cluster Photometry and Kinematics}},
-  year         = {2026},
+  year         = {2027},
   version      = {2.2.0},
   publisher    = {GitHub},
   url          = {${GITHUB_REPO_URL}}
@@ -72,6 +72,12 @@ const BIBITEM_PAPER = `\\bibitem{starnest_clusters_2026} Panwar N., Kundu R., Ka
   $$('[data-footer-jump]').forEach(a => a.addEventListener('click', (e) => {
     e.preventDefault();
     const btn = $(`.nav-btn[data-page="${a.dataset.footerJump}"]`); if (btn) btn.click();
+  }));
+
+  // footer "source of each value" -> opens the table on the home page (the footer is shown there only)
+  $$('[data-open-sources]').forEach(a => a.addEventListener('click', (e) => {
+    const d = $('#param-sources'); if (!d) return;
+    e.preventDefault(); d.open = true; d.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }));
 
   // ---------- 4. copy buttons with 2 s "Copied!" state ----------

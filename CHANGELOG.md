@@ -42,7 +42,14 @@ These corrections change results against version 1.0.0 and earlier 2.2.0 builds.
 - **Extinction**: constant ratios were wrong by up to 0.2 mag in G per magnitude of A_V. Bayestar19 values were converted twice.
 - **Likelihood fit**: models the faint limit of the sample; the total dust column is an upper limit, not a preferred value; red dwarfs (M_G > 8), white dwarfs and unreliable colours are left out.
 - **Total mass**: uses the completeness limit of the mass function, also when you change it; the unseen part is flatter below 0.5 Msun and counts no star twice; one consistent initial-final mass relation.
-- **Velocities and dynamics**: complete perspective correction, parallax zero-point applied everywhere, projected radius used once in the virial check, 3-D velocity in the relaxation time, fields across RA = 0 handled.
+- **Velocities and dynamics**: complete perspective correction, exact on wide fields (the first-order formula left up to 0.4 km/s at the edge of Melotte 111); positions projected exactly on the sky (2 % for Melotte 111, 11 % at declination 85 deg); projected radius used once in the virial check; 3-D velocity in the relaxation time; fields across RA = 0 handled, also on the sky map.
+- **Orbit and tail check**: the direction of the orbit was the one 50 Myr in the future (82 deg off in the case of UPK 545), and the line of sight was read from positions already centred on the cluster. **Earlier tail verdicts are not valid.** When the orbit runs along the line of sight the page now says that the check cannot decide.
+- **Parallax zero-point**: the value typed in the membership step is used by all later steps. Before, the isochrone kept its own 0.0, which is 8 % in distance at 4.8 kpc for -0.017 mas.
+- **Two files in one session**: total mass, velocity dispersion and age of one file were used for another file; a file uploaded again under the same name with new content kept the old results.
+- **Own CSV files**: a missing column is named in a message instead of "Internal Server Error"; a plain table of masses (`MC_Mass` or `Mass`) is enough for the mass function.
+- **Cluster parameters** are credited to the works they come from (section 16). COCD was named as the only source, but lists three of the six clusters. The centres marked on the sky map come from one catalogue; Haffner 14 and UBC 7 were wrong, and file names with an underscore were not recognised.
+- **Home page**: it said that age and metallicity are fitted (you type them), named a cut on astrometric excess noise that the membership step does not make, and a Galactocentric frame (the map is centred on the Sun or the cluster).
+- **Hunt & Reffert look-up**: reads the table of clusters, not the one of member stars, and accepts names such as `UPK_545`.
 - **DR4 tables saved by StarNest** (`gaia_file.py`, member CSV) were read back as DR3 and got the DR3 cuts: 132 instead of 144 members for UPK 185. They are read as DR4 now, and the parallax correction is not applied twice.
 - **Files and server**: a CSV that starts with `#` was read as empty; blank cells counted as 0 in the browser engine; results of an earlier member list stayed on the page; NumPy 1.x crash; ages outside the PARSEC range were accepted.
 - **Isochrone tab**: "Apply Extinction & Fetch PARSEC" works on the first click. The isochrone line ends at the helium flash instead of jumping to the red clump.
@@ -52,6 +59,7 @@ These corrections change results against version 1.0.0 and earlier 2.2.0 builds.
 - The numbers in section 12 were made before these corrections and have not been repeated.
 - Distances agree less well between DR3 and DR4 than their statistical errors (Haffner 14, NGC 2910, Ruprecht 147); velocity dispersions differ in four of six clusters.
 - Masses and slopes of clusters at |b| < 5 deg depend on the dust value.
+- **UPK 545: the age used so far, log(age/yr) = 8.91, is probably a typing error for 7.91.** Fifteen catalogues give 7.4 to 8.1. Its isochrone, masses and mass function have to be repeated (section 12).
 - UPK 545: the extinction from the CMD and from GSP-Phot disagree. Haffner 14: age and A_V are not constrained by the CMD.
 - NGC 2910: the isochrone distance in DR4 depends on [M/H] (1601 pc at 0.0, 1244 pc at 0.20).
 

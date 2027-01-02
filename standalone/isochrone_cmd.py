@@ -1542,6 +1542,9 @@ def cmd_traces(stars, iso_plot=None, iso_label: str = 'PARSEC', reddened: bool =
 # ====================================================================================================
 
 
+_READ: list = []                        # summaries already named in the terminal
+
+
 def options(doc: str, input_help: str, default_input: str = '', has_figures: bool = True) -> argparse.ArgumentParser:
     """Options that every step has. A value set in RUN SETTINGS at the top of the file is the default."""
     ap = argparse.ArgumentParser(description=doc.strip().split('\n')[0], formatter_class=argparse.ArgumentDefaultsHelpFormatter)
@@ -1606,6 +1609,30 @@ def write_figures(figs: dict, folder: str, name: str, journal: str, width: str, 
     return out
 
 
+def beside(path: str, name: str, ending: str) -> str | None:
+    """File <name>_<ending> of an earlier step in the folder of `path`, or None."""
+    p = os.path.join(os.path.dirname(os.path.abspath(path)), f'{name}_{ending}')
+    return p if os.path.isfile(p) else None
+
+
+def earlier(path: str, name: str, *steps) -> dict:
+    """{quantity: value} from the summaries of earlier steps that lie beside the input file."""
+    out = {}
+    for s in steps:
+        p = beside(path, name, f'{s}_summary.csv')
+        if p:
+            t = pd.read_csv(p, dtype=dict(value=str))
+            if p not in _READ:
+                print(f'  read {p}')
+                _READ.append(p)
+            for q, v in zip(t['quantity'], t['value']):
+                try:
+                    out[q] = float(v)
+                except (TypeError, ValueError):
+                    out[q] = v
+    return out
+
+
 def finish(main):
     """Run main(); a wrong input ends with one readable line, not with a traceback."""
     if hasattr(sys.stdout, 'reconfigure'):
@@ -1641,10 +1668,15 @@ def summary_rows(m: dict) -> list:
 
 def add_options(ap):
     ap.add_argument('--ebv', default=E_BV, help="number, 'irsa', 'center' or 'per_star'")
-    ap.add_argument('--plx-zp', type=float, default=PARALLAX_ZERO_POINT, help='parallax zero-point (mas)')
+    ap.add_argument('--plx-zp', type=float, default=None, help='parallax zero-point (mas; default: the one of membership.py, else PARALLAX_ZERO_POINT)')
     ap.add_argument('--scale-dust', action='store_true', default=SCALE_DUST, help='scale the map value to the distance of the cluster')
     ap.add_argument('--photsys', default='auto', choices=('auto', 'gaiaEDR3', 'gaiaDR4'), help='Gaia passbands (auto: from the columns of the file)')
     ap.add_argument('--ext-law', default=None, choices=('cmd', 'fixed'), help='extinction law (default: cmd, colour-dependent)')
+
+
+def zero_point(given, path: str, name: str) -> float:
+    """One cluster, one zero-point: the typed value, else the value of the membership step (its summary beside the input file), else PARALLAX_ZERO_POINT."""
+    return float(given if given is not None else earlier(path, name, 'membership').get('plx_zp', PARALLAX_ZERO_POINT))
 
 
 # ====================================================================================================
@@ -1690,7 +1722,7 @@ def main(argv=None):
     if not a.input or a.age is None:
         ap.error('needs an input file and --age')
     name = a.name or cluster_name(a.input)
-    r = run(pd.read_csv(a.input), a.age, a.mh, a.ebv, a.isochrone, a.handling, plx_zp=a.plx_zp, scale_dust=a.scale_dust, photsys=a.photsys, law=a.ext_law)
+    r = run(pd.read_csv(a.input), a.age, a.mh, a.ebv, a.isochrone, a.handling, plx_zp=zero_point(a.plx_zp, a.input, name), scale_dust=a.scale_dust, photsys=a.photsys, law=a.ext_law)
     s, m, f = r['stars'], r['meta'], r['fit']
     t = show(f'Isochrone: {name}', summary_rows(m) + [('logAge', a.age), ('MH', a.mh), ('handling', a.handling), ('isochrone', m['isochrone_source'])]
              + [(k, int(v)) for k, v in s['Star_Type'].value_counts().items()]

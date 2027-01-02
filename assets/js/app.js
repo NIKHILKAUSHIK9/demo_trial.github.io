@@ -65,15 +65,18 @@
     // (STAR_TYPE_COLORS: red = red giant), so red must never mean "field star".
     const GROUP_COLORS = { member: '#00FFFF', field: '#3b82f6' };
 
-    const CLUSTER_CENTERS = {
-      "melotte111": [186.64917, 26.107],
-      "ngc2910": [142.625, -52.9167],
-      "haffner14": [116.182, -28.389],
-      "rp147": [289.175, -16.300],
-      "ubc52": [64.741, 52.373],
-      "ubc7": [108.300, -37.350],
-      "upk545": [130.838, -58.725]
-    };
+    // Centres (RA, Dec in deg, ICRS) of the study clusters from ONE catalogue: Cantat-Gaudin et al. 2020, A&A 640, A1 (README section 16).
+    // The pattern is matched with the file name; (?!\d) keeps UBC 7 apart from UBC 77. Any other cluster: median position of its members.
+    const CLUSTER_CENTERS = [
+      [/melotte[\s_-]*111(?!\d)/i, [186.014, 25.652]],
+      [/ngc[\s_-]*2910(?!\d)/i, [142.643, -52.913]],
+      [/haffner[\s_-]*14(?!\d)/i, [116.182, -28.384]],
+      [/(?:ruprecht|rup|rp)[\s_-]*147(?!\d)/i, [289.087, -16.333]],
+      [/ubc[\s_-]*52(?!\d)/i, [64.728, 52.344]],
+      [/ubc[\s_-]*0*7(?!\d)/i, [106.786, -37.729]],
+      [/upk[\s_-]*545(?!\d)/i, [130.809, -58.629]]
+    ];
+    function catalogueCentre(name) { const hit = CLUSTER_CENTERS.find(([re]) => re.test(name || '')); return hit ? hit[1] : null; }
 
     // In-memory store for uploaded or sample cluster rows
     const localStore = {
@@ -2145,6 +2148,7 @@
     }
 
     // Everything on the Membership page that shows a finished run (used after Run GMM and after a page refresh)
+    let isoZpTyped = false;       // true once the user has typed a zero-point on the Isochrone tab: it is then left alone
     function showGMMResult(data) {
       updateGMMPlots(data);
       updateGMMStats(data.stats);
@@ -2167,6 +2171,8 @@
         dlBtn.className = 'w-full py-2.5 bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-500 hover:to-emerald-500 border border-green-500/30 rounded-xl text-sm font-semibold transition-all duration-300 flex items-center justify-center gap-2 text-white shadow-[0_0_15px_rgba(34,197,94,0.2)] cursor-pointer';
       }
       window.gmmFilteredFileName = 'members_latest.csv';   // raw upload name (rawFileName) is left untouched
+      const zpUsed = data.stats.methods ? Number(data.stats.methods.plx_zp) : NaN;      // one cluster, one parallax zero-point: hand it to the Isochrone tab
+      if (Number.isFinite(zpUsed) && !isoZpTyped) document.getElementById('input-iso-plxzp').value = zpUsed;
       window._gmmRunId = data.run_id || null;
     }
 
@@ -2233,9 +2239,12 @@
 
     function updateGMMPlots(data) {
       const raDecTraces = [];
+      let raLo = Infinity, raHi = -Infinity;
+      [data.ra_dec.members.ra, data.ra_dec.field.ra || []].forEach(l => l.forEach(v => { if (v < raLo) raLo = v; if (v > raHi) raHi = v; }));
+      const raShown = raHi - raLo > 180 ? (v => (v > 180 ? v - 360 : v)) : (v => v);      // field across RA = 0: one piece instead of two at the ends of the axis
       if (data.ra_dec.field.ra && data.ra_dec.field.ra.length > 0) {
         raDecTraces.push({
-          x: data.ra_dec.field.ra,
+          x: data.ra_dec.field.ra.map(raShown),
           y: data.ra_dec.field.dec,
           mode: 'markers',
           type: data.ra_dec.field.ra.length > 4000 ? 'scattergl' : 'scatter',
@@ -2251,7 +2260,7 @@
         uniqueTypes.forEach(stype => {
           const idxList = starTypes.map((t, i) => t === stype ? i : -1).filter(i => i !== -1);
           raDecTraces.push({
-            x: idxList.map(i => data.ra_dec.members.ra[i]),
+            x: idxList.map(i => raShown(data.ra_dec.members.ra[i])),
             y: idxList.map(i => data.ra_dec.members.dec[i]),
             mode: 'markers',
             type: 'scatter',
@@ -2266,7 +2275,7 @@
         });
       } else {
         raDecTraces.push({
-          x: data.ra_dec.members.ra,
+          x: data.ra_dec.members.ra.map(raShown),
           y: data.ra_dec.members.dec,
           mode: 'markers',
           type: 'scatter',
@@ -2275,20 +2284,11 @@
         });
       }
 
-      // Plot Cluster Center star marker (matching plot_spatial in user's code)
+      // Cluster centre: catalogue position of a study cluster, else the median position of the members
       if (data.ra_dec.members.ra.length > 0) {
-        let centerCoords = null;
-        const fnameLower = (localStore.activeClusterName || '').toLowerCase().replace(/\s+/g, '');
-        for (const [k, coords] of Object.entries(CLUSTER_CENTERS)) {
-          if (fnameLower.includes(k)) { centerCoords = coords; break; }
-        }
-        if (!centerCoords) {
-          const avgRa = data.ra_dec.members.ra.reduce((a, b) => a + b, 0) / data.ra_dec.members.ra.length;
-          const avgDec = data.ra_dec.members.dec.reduce((a, b) => a + b, 0) / data.ra_dec.members.dec.length;
-          centerCoords = [avgRa, avgDec];
-        }
+        const centerCoords = catalogueCentre(localStore.activeClusterName) || [raMedian(data.ra_dec.members.ra), medianOf(data.ra_dec.members.dec)];
         raDecTraces.push({
-          x: [centerCoords[0]],
+          x: [raShown(centerCoords[0])],
           y: [centerCoords[1]],
           mode: 'markers',
           type: 'scatter',
@@ -2743,6 +2743,7 @@
           showToast(s.runId ? `${up.filename} is still loaded, but its result was replaced by a run in another tab. Press "Run GMM Analysis".` : `${up.filename} is still loaded. Press "Run GMM Analysis".`, 'info');
           return;
         }
+        isoZpTyped = Number(document.getElementById('input-iso-plxzp').value) !== Number((run.stats.methods || {}).plx_zp || 0);      // a value of the user's own stays
         showGMMResult(run);
         window._lastCmdMeta = null;
         await computeCMDPlot();                                        // cached IRSA / PARSEC values only: nothing is requested from the shared servers
@@ -3463,7 +3464,7 @@
           localStore.latestMembers = []; localStore.analysis = null;
           if (window._windowFile && window._windowFile !== file.name) {   // the typed distance belongs to the cluster before: ask for the new one
             ['input-distance', 'input-half-width', 'rule-pmra', 'rule-pmde', 'rule-plx'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
-            window._windowFile = null;
+            window._windowFile = null; isoZpTyped = false;
             showToast('New file: type the distance of this cluster (the previous one was cleared).', 'info');
           }
 
@@ -3721,6 +3722,7 @@
         if (localStore.engine === 'python') apiOpen('/download-irsa');
         else showToast('The IRSA columns need the Python back end.', 'warning');
       });
+      document.getElementById('input-iso-plxzp').addEventListener('input', () => { isoZpTyped = true; });
       ['input-dist-mod', 'input-age', 'input-metallicity', 'input-ebv', 'input-iso-plxzp', 'input-use-cluster-dm'].forEach(id => {
         const el = document.getElementById(id);
         if (el) {

@@ -92,7 +92,7 @@
               <div class="wf-swap">
                 <p class="wf-tease">Clean Gaia astrometry</p>
                 <div class="wf-detail">
-                  <p>RUWE, astrometric excess noise and goodness-of-fit, visibility periods, parallax S/N and proper-motion error cuts.</p>
+                  <p>Cuts on RUWE, goodness of fit, visibility periods, parallax S/N and proper-motion errors, with limits that follow the data release.</p>
                   <a href="#" data-navigate="membership" class="wf-open">Open <i class="fas fa-arrow-right"></i></a>
                 </div>
               </div>
@@ -126,7 +126,7 @@
               <div class="wf-swap">
                 <p class="wf-tease">Distance, extinction, CMD</p>
                 <div class="wf-detail">
-                  <p>Distance and extinction correction (E(B&minus;V) from IRSA dust maps, Gaia band coefficients), then CMD construction with PARSEC isochrone fitting for age and metallicity.</p>
+                  <p>Distance from the member parallaxes, extinction from the IRSA dust map with a Gaia coefficient for each star, then the CMD with the PARSEC isochrone of the age and metallicity you type. A likelihood fit gives A<sub>V</sub> and the distance modulus.</p>
                   <a href="#" data-navigate="isochrone" class="wf-open">Open <i class="fas fa-arrow-right"></i></a>
                 </div>
               </div>
@@ -160,7 +160,7 @@
               <div class="wf-swap">
                 <p class="wf-tease">How the cluster moves</p>
                 <div class="wf-detail">
-                  <p>Proper-motion vectors and spatial distribution of members in heliocentric and Galactocentric frames.</p>
+                  <p>3-D map around the Sun in Galactic or equatorial axes, proper-motion vectors, expansion, rotation and velocity dispersion, total mass, mass segregation and the orbit.</p>
                   <a href="#" data-navigate="kinematics" class="wf-open">Open <i class="fas fa-arrow-right"></i></a>
                 </div>
               </div>
@@ -177,7 +177,7 @@
               <div class="wf-swap">
                 <p class="wf-tease">How the masses are distributed</p>
                 <div class="wf-detail">
-                  <p>Log-binned mass functions with Poisson errors, power-law slope &Gamma; compared against Salpeter (1955), Kroupa (2001) and Chabrier (2003).</p>
+                  <p>Slope &Gamma; by maximum likelihood above the measured completeness limit, and the binned mass function with Poisson errors compared with Salpeter (1955), Kroupa (2001) and Chabrier (2003).</p>
                   <a href="#" data-navigate="imf" class="wf-open">Open <i class="fas fa-arrow-right"></i></a>
                 </div>
               </div>
@@ -197,7 +197,22 @@
             <p class="text-sm text-gray-400 leading-relaxed">Ages of clusters without a clear main-sequence turn-off are uncertain, and mass-function slopes for low-<i>N</i> clusters are consistent with, not tight constraints on, the Salpeter value. Results are exploratory and not a substitute for detailed follow-up.</p>
           </div>
         </div>
-        <p class="text-xs text-gray-500 text-center mt-6">Data: ESA Gaia DR3 and DR4 &middot; Isochrones: PARSEC &middot; Cluster parameters: COCD</p>
+        <p class="text-xs text-gray-500 text-center mt-6">Data: ESA Gaia DR3 and DR4 &middot; Isochrones: PARSEC &middot; Cluster parameters: published catalogues and papers, listed here</p>
+        <details id="param-sources" class="max-w-3xl mx-auto mt-3 rounded-xl border border-white/[0.06] bg-white/[0.02] text-xs text-gray-400">
+          <summary class="cursor-pointer px-4 py-3 text-gray-300 hover:text-accent-cyan">Where the cluster parameters come from</summary>
+          <div class="px-4 pb-4 overflow-x-auto">
+            <table class="w-full leading-relaxed"><tbody>
+              <tr class="border-t border-white/[0.06] align-top"><th scope="row" class="py-2 pr-4 text-left font-medium text-gray-300 whitespace-nowrap">Haffner 14</th><td class="py-2"><span class="text-gray-500">distance, proper motion, radius:</span> <a href="https://ui.adsabs.harvard.edu/abs/2020MNRAS.494..607B" target="_blank" rel="noopener" class="text-gray-300 hover:text-accent-cyan underline decoration-white/20">Bisht et al. 2020</a></td></tr>
+              <tr class="border-t border-white/[0.06] align-top"><th scope="row" class="py-2 pr-4 text-left font-medium text-gray-300 whitespace-nowrap">Melotte 111</th><td class="py-2"><span class="text-gray-500">distance:</span> <a href="https://ui.adsabs.harvard.edu/abs/2005A%26A...438.1163K" target="_blank" rel="noopener" class="text-gray-300 hover:text-accent-cyan underline decoration-white/20">Kharchenko et al. 2005 (COCD)</a></td></tr>
+              <tr class="border-t border-white/[0.06] align-top"><th scope="row" class="py-2 pr-4 text-left font-medium text-gray-300 whitespace-nowrap">NGC 2910</th><td class="py-2"><span class="text-gray-500">distance, age:</span> <a href="https://ui.adsabs.harvard.edu/abs/2023MNRAS.525.2315A" target="_blank" rel="noopener" class="text-gray-300 hover:text-accent-cyan underline decoration-white/20">Almeida et al. 2023</a></td></tr>
+              <tr class="border-t border-white/[0.06] align-top"><th scope="row" class="py-2 pr-4 text-left font-medium text-gray-300 whitespace-nowrap">Ruprecht 147</th><td class="py-2"><span class="text-gray-500">age, [Fe/H], E(B&minus;V):</span> <a href="https://ui.adsabs.harvard.edu/abs/2018A%26A...616A..10G" target="_blank" rel="noopener" class="text-gray-300 hover:text-accent-cyan underline decoration-white/20">Gaia Collaboration, Babusiaux et al. 2018</a><br><span class="text-gray-500">distance:</span> <a href="https://ui.adsabs.harvard.edu/abs/2013AJ....145..134C" target="_blank" rel="noopener" class="text-gray-300 hover:text-accent-cyan underline decoration-white/20">Curtis et al. 2013</a><br><span class="text-gray-500">position, radius:</span> <a href="https://ui.adsabs.harvard.edu/abs/2005A%26A...438.1163K" target="_blank" rel="noopener" class="text-gray-300 hover:text-accent-cyan underline decoration-white/20">Kharchenko et al. 2005 (COCD)</a></td></tr>
+              <tr class="border-t border-white/[0.06] align-top"><th scope="row" class="py-2 pr-4 text-left font-medium text-gray-300 whitespace-nowrap">UBC 52</th><td class="py-2"><span class="text-gray-500">position:</span> <a href="https://ui.adsabs.harvard.edu/abs/2019A%26A...627A..35C" target="_blank" rel="noopener" class="text-gray-300 hover:text-accent-cyan underline decoration-white/20">Castro-Ginard et al. 2019</a><br><span class="text-gray-500">distance:</span> <a href="https://ui.adsabs.harvard.edu/abs/2020A%26A...633A..99C" target="_blank" rel="noopener" class="text-gray-300 hover:text-accent-cyan underline decoration-white/20">Cantat-Gaudin &amp; Anders 2020</a><br><span class="text-gray-500">age:</span> <a href="https://ui.adsabs.harvard.edu/abs/2021MNRAS.504..356D" target="_blank" rel="noopener" class="text-gray-300 hover:text-accent-cyan underline decoration-white/20">Dias et al. 2021</a></td></tr>
+              <tr class="border-t border-white/[0.06] align-top"><th scope="row" class="py-2 pr-4 text-left font-medium text-gray-300 whitespace-nowrap">UPK 545</th><td class="py-2"><span class="text-gray-500">position:</span> <a href="https://ui.adsabs.harvard.edu/abs/2019JKAS...52..145S" target="_blank" rel="noopener" class="text-gray-300 hover:text-accent-cyan underline decoration-white/20">Sim et al. 2019</a><br><span class="text-gray-500">[Fe/H]:</span> <a href="https://ui.adsabs.harvard.edu/abs/2021MNRAS.504..356D" target="_blank" rel="noopener" class="text-gray-300 hover:text-accent-cyan underline decoration-white/20">Dias et al. 2021</a></td></tr>
+              <tr class="border-t border-white/[0.06] align-top"><th scope="row" class="py-2 pr-4 text-left font-medium text-gray-300 whitespace-nowrap">25 Gaia DR4 clusters</th><td class="py-2"><span class="text-gray-500">position, distance, proper motion:</span> <a href="https://arxiv.org/abs/2612.39517" target="_blank" rel="noopener" class="text-gray-300 hover:text-accent-cyan underline decoration-white/20">Hunt et al. 2026 (CCATS)</a><br><span class="text-gray-500">first value of the age:</span> <a href="https://ui.adsabs.harvard.edu/abs/2024A%26A...686A..42H" target="_blank" rel="noopener" class="text-gray-300 hover:text-accent-cyan underline decoration-white/20">Hunt &amp; Reffert 2024</a><br><span class="text-gray-500">first value of E(B&minus;V):</span> <a href="https://ui.adsabs.harvard.edu/abs/2024A%26A...686A..42H" target="_blank" rel="noopener" class="text-gray-300 hover:text-accent-cyan underline decoration-white/20">Hunt &amp; Reffert 2024</a>, <a href="https://ui.adsabs.harvard.edu/abs/2024AJ....167...12C" target="_blank" rel="noopener" class="text-gray-300 hover:text-accent-cyan underline decoration-white/20">Cavallo et al. 2024</a>, <a href="https://ui.adsabs.harvard.edu/abs/2021MNRAS.504..356D" target="_blank" rel="noopener" class="text-gray-300 hover:text-accent-cyan underline decoration-white/20">Dias et al. 2021</a><br><span class="text-gray-500">[Fe/H]:</span> <a href="https://ui.adsabs.harvard.edu/abs/2022A%26A...668A...4F" target="_blank" rel="noopener" class="text-gray-300 hover:text-accent-cyan underline decoration-white/20">Fu et al. 2022 (LAMOST)</a>, <a href="https://ui.adsabs.harvard.edu/abs/2021MNRAS.504..356D" target="_blank" rel="noopener" class="text-gray-300 hover:text-accent-cyan underline decoration-white/20">Dias et al. 2021</a></td></tr>
+            </tbody></table>
+            <p class="mt-3 text-gray-500">These values start the analysis. Members, mean motion, extinction, masses and the mass function are measured by StarNest.</p>
+          </div>
+        </details>
       </div>
 
       <div class="max-w-6xl mx-auto mb-16">
@@ -304,7 +319,7 @@
             </div>
             <h3 class="text-base font-semibold text-center">Shruti Prasad</h3>
             <p class="text-accent-violet/80 text-xs text-center mb-1">Researcher</p>
-            <p class="text-gray-500 text-[11px] text-center mb-4">Int. Phd Physics, IISc Bangluru</p>
+            <p class="text-gray-500 text-[11px] text-center mb-4">Int. PhD Physics, IISc Bengaluru</p>
             <div class="flex items-center justify-center gap-3">
               <a href="https://orcid.org/0009-0006-3540-8550" target="_blank" class="social-icon-link group/icon w-8 h-8 rounded-lg bg-white/[0.04] border border-white/[0.06] flex items-center justify-center hover:-translate-y-1 hover:border-accent-violet/40 hover:bg-accent-violet/10 hover:shadow-[0_4px_20px_rgba(124,58,237,0.15)] transition-all duration-300" title="ORCID"><i class="fab fa-orcid text-gray-400 group-hover/icon:text-accent-violet transition-colors text-xs"></i></a>
               <a href="https://www.linkedin.com/in/shruti-prashad-6439b9283/" target="_blank" class="social-icon-link group/icon w-8 h-8 rounded-lg bg-white/[0.04] border border-white/[0.06] flex items-center justify-center hover:-translate-y-1 hover:border-accent-violet/40 hover:bg-accent-violet/10 hover:shadow-[0_4px_20px_rgba(124,58,237,0.15)] transition-all duration-300" title="LinkedIn"><i class="fab fa-linkedin-in text-gray-400 group-hover/icon:text-accent-violet transition-colors text-xs"></i></a>
@@ -614,7 +629,7 @@
                   <input id="input-dist-mod" type="number" step="0.01" value="7.66" class="w-full bg-white/[0.04] border border-white/[0.08] rounded-lg px-3 py-2 text-sm text-white focus:border-accent-cyan/50">
                 </div>
                 <div class="relative">
-                  <label class="text-xs text-gray-400 flex items-center gap-1">Plx ZP (mas) <span class="tooltip-trigger" data-tooltip="Parallax zero-point offset in mas."><i class="fas fa-circle-question text-gray-500 text-[10px]"></i></span></label>
+                  <label class="text-xs text-gray-400 flex items-center gap-1">Plx ZP (mas) <span class="tooltip-trigger" data-tooltip="Parallax zero-point offset in mas. Taken over from the Membership tab; type a value to use another one here."><i class="fas fa-circle-question text-gray-500 text-[10px]"></i></span></label>
                   <input id="input-iso-plxzp" type="number" step="0.001" value="0.0" class="w-full bg-white/[0.04] border border-white/[0.08] rounded-lg px-3 py-2 text-sm text-white focus:border-accent-cyan/50">
                 </div>
               </div>
@@ -857,7 +872,7 @@
                 <input id="slider-mass-max" type="range" min="5.0" max="50.0" step="0.5" value="50.0" class="w-full accent-cyan-500 mt-1">
               </div>
               <label class="flex items-center gap-2 text-xs text-gray-300 cursor-pointer pt-1">
-                <input id="check-include-companions" type="checkbox" class="accent-cyan-400 rounded" title="Needs an MC_CompMass column (not produced until the binary-fraction module exists)">
+                <input id="check-include-companions" type="checkbox" class="accent-cyan-400 rounded" title="Needs the companion masses of the step Binaries &amp; total mass (Kinematics tab); ignored without them">
                 <span>Include Companion Masses (<code>MC_CompMass</code>)</span>
               </label>
             </div>
@@ -953,7 +968,7 @@
           <div class="flex gap-2"><dt class="text-gray-500 w-24 shrink-0">Astrometry</dt><dd>ESA Gaia DR3 / DR4 Catalogues</dd></div>
           <div class="flex gap-2"><dt class="text-gray-500 w-24 shrink-0">Dust extinction</dt><dd>Caltech IRSA / SFD (Schlafly &amp; Finkbeiner 2011)</dd></div>
           <div class="flex gap-2"><dt class="text-gray-500 w-24 shrink-0">Isochrones</dt><dd>PARSEC v1.2S via CMD 3.9</dd></div>
-          <div class="flex gap-2"><dt class="text-gray-500 w-24 shrink-0">Cluster reference</dt><dd>COCD Catalogue</dd></div>
+          <div class="flex gap-2"><dt class="text-gray-500 w-24 shrink-0">Cluster values</dt><dd>Published catalogues and papers: <a href="#param-sources" data-open-sources class="text-gray-300 hover:text-accent-cyan underline decoration-white/20">source of each value</a></dd></div>
         </dl>
         <div class="flex flex-wrap gap-3 text-sm">
           <a data-repo-link href="https://github.com/NIKHILKAUSHIK9/StarNest" target="_blank" rel="noopener" class="inline-flex items-center gap-2 text-gray-300 hover:text-accent-cyan transition-colors"><i class="fab fa-github"></i> GitHub Repository</a>
@@ -990,7 +1005,7 @@
         <p class="flex items-start gap-2 text-[11px] text-gray-500 leading-relaxed"><i class="fas fa-shield-halved text-emerald-400 mt-0.5"></i><span>Privacy: uploaded cluster <code class="text-gray-400">.csv</code> catalogues are processed only within your session (in your browser, or in temporary server-session memory when the Python backend is used) and are never permanently stored.</span></p>
       </div>
     </div>
-    <div class="border-t border-white/[0.05] py-4 text-center text-[11px] text-gray-600">&copy; 2025&ndash;2026 StarNest research team &middot; Data: ESA Gaia DR3 and DR4 &middot; Isochrones: PARSEC &middot; Cluster parameters: COCD</div>
+    <div class="border-t border-white/[0.05] py-4 text-center text-[11px] text-gray-600">&copy; 2025&ndash;2027 StarNest research team &middot; Data: ESA Gaia DR3 and DR4 &middot; Isochrones: PARSEC &middot; Cluster parameters: published catalogues and papers</div>
   </footer>
 
   <!-- ===== Footer variant B: slim status bar (workspace tabs only) ===== -->

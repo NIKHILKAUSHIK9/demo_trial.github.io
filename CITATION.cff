@@ -89,4 +89,4 @@ references:
     start: 1163
     end: 1173
     year: 2005
-    notes: "COCD, the Catalogue of Open Cluster Data cited as the cluster reference in the app footer."
+    notes: "COCD, the Catalogue of Open Cluster Data: distance of Melotte 111, position and radius of Ruprecht 147. README section 16 lists the source of every cluster parameter."

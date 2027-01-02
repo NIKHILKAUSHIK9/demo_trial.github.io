@@ -129,7 +129,7 @@ def test_readme_attribution_and_references():
     assert 'not a strict replication' in r and 'inspired by' in r
     assert 'MNRAS 525, 2315' in r
     assert re.search(r'^20\. Kharchenko', r, re.M) and re.search(r'^21\. Cummings', r, re.M)
-    assert 'COCD' in r and 'in preparation' in r and 'unpublished working paper' in r
+    assert 'in preparation' in r and 'unpublished working paper' in r
     assert 'Relation to Almeida et al. (2023)' in r
 
 
@@ -209,3 +209,33 @@ def test_example_config_is_valid(tmp_path):
     p = tmp_path / 'config.yaml'; p.write_text(_read('examples/config.example.yaml'), encoding='utf-8')
     assert [c['name'] for c in cli.load_config(str(p))['clusters']] == ['UPK_545', 'UPK_185']
     assert not {'ruwe_max', 'nper_min'} & set(cfg['defaults']['gmm']), 'a fixed cut here would overrule the preset of the release'
+
+
+def test_cluster_parameters_are_credited_to_their_real_sources():
+    """COCD (2005) was the only source named, but it lists three of the six clusters. Page and README must name the same works, and each must be a numbered reference."""
+    html, r = _read('index.html'), _read('README.md')
+    assert 'Cluster parameters: COCD' not in html and '<dd>COCD' not in html
+    table = re.search(r'<details id="param-sources".*?</details>', html, re.S).group(0)
+    shown = [re.sub(r'&amp;', '&', x) for x in re.findall(r'<a [^>]*>([^<]+)</a>', table)]
+    assert len(set(shown)) >= 12
+    refs, sec = r[r.index('## 17. References'):], r[r.index('### Where the cluster parameters come from'):r.index('### Relation to Almeida')]
+    for s in set(shown):
+        year, first = re.search(r'\d{4}', s).group(0), re.split(r' et al| & |, ', s)[0]
+        assert re.search(rf'^\d+\. [^\n]*{re.escape(first)}[^\n]*{year}', refs, re.M), f'{s} has no reference in README section 17'
+        assert first in sec and year in sec, f'{s} is on the page but not in README section 16'
+    for n in re.findall(r'(?<![\w)\]])\[([1-9]\d*)\]', r):
+        assert re.search(rf'^{n}\. ', refs, re.M), f'reference [{n}] does not exist'
+    for c in ('Haffner 14', 'Melotte 111', 'NGC 2910', 'Ruprecht 147', 'UBC 52', 'UPK 545', '25 '):
+        assert f'>{c}' in table and f'| {c}' in sec
+    assert 'data-open-sources' in html and 'param-sources' in _read('assets/js/footer.js')
+
+
+def test_home_page_describes_what_the_code_does():
+    """Age and metallicity are typed, not fitted; the map is heliocentric; excess noise is no quality cut of the membership step."""
+    from starnest import gmm, kinematics
+    html = _read('index.html')
+    home = html[html.index('id="page-home"'):html.index('id="page-membership"')]
+    assert 'fitting for age and metallicity' not in home and 'you type' in home
+    assert 'Galactocentric' not in home and kinematics.KIN3D_FRAME == 'galactic'
+    assert 'excess noise' not in home and 'epsi' not in gmm.REQUIRED_COLUMNS
+    assert 'maximum likelihood' in home

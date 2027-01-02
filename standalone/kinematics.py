@@ -74,6 +74,7 @@ EPSI_COLUMNS = ('epsi', 'astrometric_excess_noise')
 RV_COLUMNS = ('RV', 'radial_velocity', 'RVDR3')       # Gaia RV (km/s) used for the perspective-expansion correction
 MIN_RV_STARS = 3                # need at least this many RVs to trust the cluster radial velocity
 PERSPECTIVE_CORRECTION = True
+PERSPECTIVE_N_ITER = 4          # passes of the perspective correction (the velocity at the centre is a median of the corrected stars)
 N_BOOT_KIN = 500                # bootstrap resamples for median v_out / v_az and for sigma_1D
 KIN_BOOT_SEED = 42
 PM_FLOOR_MAS_YR = 0.0           # default floor for a file whose epoch has no entry below (DR3: 0 = off; the DR3 value ~0.023 was never sourced, so it is not applied)
@@ -83,7 +84,8 @@ PM_FLOOR_BY_EPOCH = {2017.5: 0.0041}   # Gaia DR4 (epoch J2017.5): RMS of the DR
 PM_ERR_INFLATION = 1.0          # multiplies the catalogue e_pmRA / e_pmDE; 1 = as published. DR4 validation text: uncertainties can be underestimated by up to ~4x (calibrate with RUWE)
 MIN_STARS_DISP = 8              # fewer stars than this -> no dispersion fit
 DELTA_BIC_MIN = 10.0            # outlier mixture accepted only if BIC(single) - BIC(mixture) exceeds this
-ETA_VIRIAL = 10.0               # sigma_vir^2 = G M / (eta r_hm); eta ~ 10 for a Plummer-like cluster (Spitzer 1987; Fleck et al. 2006)
+ETA_VIRIAL = 10.0               # sigma_vir^2 = G M / (eta r_hm) with the PROJECTED half-mass radius; eta ~ 10 for a Plummer-like cluster (Spitzer 1987; Fleck et al. 2006).
+                                # With the 3-D radius (about 4/3 of the projected one) the same formula needs eta ~ 7.5
 OUT_DIR = './starnest_output'     # only used by save_* helpers
 # --- paper_figures ---
 JOURNALS = {'mnras': dict(label='MNRAS', single=84.0, double=178.0), 'apj': dict(label='ApJ / AAS', single=85.0, double=180.0)}   # figure widths (mm)
@@ -179,6 +181,13 @@ ICRS_TO_GAL = np.array([[-0.0548755604162154, -0.8734370902348850, -0.4838350155
                         [-0.8676661490190047, -0.1980763734312015, 0.4559837761750669]])
 
 
+def require_columns(df: pd.DataFrame, cols) -> None:
+    """ValueError that names every missing column (the web app shows the text)."""
+    miss = [c for c in cols if c not in df]
+    if miss:
+        raise ValueError(f'Missing columns for this step: {miss}')
+
+
 def kin3d(ra, dec, plx, eplx, mode=KIN3D_MODE, max_frac=KIN3D_MAX_FRAC, depth_pc=KIN3D_DEPTH_PC, frame=KIN3D_FRAME, centre=KIN3D_CENTRE):
     """3-D cluster map. sigma_d = d*e_Plx/Plx is purely radial (sky position is exact to ~mas) -> a round cluster becomes a needle
     along the line of sight. precision: keep e_Plx/Plx <= max_frac | shrink: empirical-Bayes parallax toward the cluster value
@@ -241,6 +250,7 @@ def compute_kinematics(base: pd.DataFrame, mode=KIN3D_MODE, max_frac=KIN3D_MAX_F
     de_k = next((k for k in DEC_COLUMNS if k in base), None)
     if ra_k is None or de_k is None:
         raise ValueError('No RA/Dec columns in the file.')
+    require_columns(base, ('Plx', 'pmRA', 'pmDE'))
     d = base.dropna(subset=[ra_k, de_k, 'Plx', 'pmRA', 'pmDE'])
     d = d[d['Plx'] > 0]
     if d.empty:
@@ -267,10 +277,20 @@ def compute_kinematics(base: pd.DataFrame, mode=KIN3D_MODE, max_frac=KIN3D_MAX_F
                         res_pmra=res_ra, res_pmde=res_de))
 
 
+def sky_axes(ra, dec):
+    """Unit vectors (east, north, away from the Sun) in ICRS axes at every position (deg); three arrays (n, 3)."""
+    a, d = np.radians(np.atleast_1d(np.asarray(ra, float))), np.radians(np.atleast_1d(np.asarray(dec, float)))
+    sa, ca, sd, cd = np.sin(a), np.cos(a), np.sin(d), np.cos(d)
+    return np.stack([-sa, ca, np.zeros_like(a)], -1), np.stack([-sd * ca, -sd * sa, cd], -1), np.stack([cd * ca, cd * sa, sd], -1)
+
+
 def tangent_offsets(ra, dec):
-    """Offsets (radians) of each star from the cluster centre on the tangent plane: theta_x = d(RA) cos(dec0) (east), theta_y = d(Dec) (north)."""
+    """Offsets (radians) of each star from the cluster centre (median RA, Dec) on the plane of the sky: theta_x east, theta_y north.
+    Exact projection of the star direction on that plane. The shortcut d(RA) cos(dec0) is 2 % wrong 9 deg from the centre of Melotte 111 and 11 % wrong 2 deg from a
+    centre at declination 85; half a degree from a centre at middle declinations both agree to 0.2 %."""
     ra0, dec0 = np.median(ra), np.median(dec)
-    return np.radians((ra - ra0) * np.cos(np.radians(dec0))), np.radians(dec - dec0)
+    da, d, d0 = np.radians(ra - ra0), np.radians(dec), np.radians(dec0)
+    return np.cos(d) * np.sin(da), np.sin(d - d0) + 2.0 * np.cos(d) * np.sin(d0) * np.sin(da / 2.0) ** 2      # = sin d cos d0 - cos d sin d0 cos(da), without loss of digits
 
 
 def perspective_correction(ra, dec, pmra, pmde, plx, rv_cluster):
@@ -280,15 +300,17 @@ def perspective_correction(ra, dec, pmra, pmde, plx, rv_cluster):
     cluster looks like it is shrinking (v_r > 0) or expanding (v_r < 0) even if nothing moves internally. Delta_mu = -(v_r*plx/k)*theta.
     The second effect is geometric: the local (east, north) axes rotate with position and the cluster's tangential velocity (va, vd) leaks
     between components, scaled by tan(dec0). It needs no RV, so it is applied even when rv_cluster is not finite (radial term then 0).
-    WORKFLOW: 1) tangent-plane offsets; 2) va, vd = median k mu / plx; 3) Delta_mu_a = (plx/k) theta_x (-rv + tan(dec0) vd),
-    Delta_mu_d = (plx/k) (-rv theta_y - tan(dec0) va theta_x); 4) corrected mu = mu - Delta_mu.
+    Both are computed without the small-angle approximation (first-order formulas: van Leeuwen 2009, A&A 497, 209), which left up to 0.4 km/s at the edge of Melotte 111.
+    WORKFLOW: 1) (va, vd) = median k mu / plx, rv -> one space velocity V at the centre; 2) project V on the east / north axes of every star;
+    3) Delta_mu = (plx/k) (projected - (va, vd)); 4) corrected mu = mu - Delta_mu; repeat with the corrected medians (PERSPECTIVE_N_ITER).
     Returns (pmra_corr, pmde_corr, delta_pmra, delta_pmde)."""
-    tx, ty = tangent_offsets(ra, dec)
     rv = rv_cluster if np.isfinite(rv_cluster) else 0.0
-    va, vd = np.median(PM_TO_KMS * pmra / plx), np.median(PM_TO_KMS * pmde / plx)
-    tan_d0 = np.tan(np.radians(np.median(dec)))
-    d_x = (plx / PM_TO_KMS) * tx * (-rv + tan_d0 * vd)
-    d_y = (plx / PM_TO_KMS) * (-rv * ty - tan_d0 * va * tx)
+    (e0, n0, r0), (e, n, _) = sky_axes(np.median(ra), np.median(dec)), sky_axes(ra, dec)
+    d_x = d_y = np.zeros(len(plx))
+    for _ in range(PERSPECTIVE_N_ITER):
+        va, vd = np.median(PM_TO_KMS * (pmra - d_x) / plx), np.median(PM_TO_KMS * (pmde - d_y) / plx)
+        space = va * e0[0] + vd * n0[0] + rv * r0[0]
+        d_x, d_y = (plx / PM_TO_KMS) * (e @ space - va), (plx / PM_TO_KMS) * (n @ space - vd)
     return pmra - d_x, pmde - d_y, d_x, d_y
 
 
@@ -350,7 +372,7 @@ def fit_dispersion(V, C, mixture: bool = False, x0_sigma: float | None = None) -
 
 def virial_sigma(mass_msun: float, r_hm_pc: float, eta: float = ETA_VIRIAL) -> float:
     """Virial 1-D velocity dispersion sigma = sqrt(G M / (eta r_hm)).
-    TERMINOLOGY: M = cluster mass (Msun, e.g. M_T from binaries.cluster_mass); r_hm = half-mass radius (pc); eta ~ 10 (structure factor, configurable).
+    TERMINOLOGY: M = cluster mass (Msun, e.g. M_T from binaries.cluster_mass); r_hm = projected half-mass radius (pc), as half_number_radius_pc returns it; eta ~ 10 (structure factor, configurable).
     Comparing it with the measured sigma_1D tells whether the cluster is bound (measured ~ virial) or expanding / supervirial (measured >> virial)."""
     if mass_msun <= 0 or r_hm_pc <= 0 or eta <= 0:
         raise ValueError('mass, r_hm and eta must be positive.')
@@ -383,7 +405,9 @@ def compute_velocities(base: pd.DataFrame, eta: float = ETA_VIRIAL, plx_mode: st
     CORRELATED systematic (constant over a cluster-sized patch), so it does not enter sigma_1D or v_out (both are measured relative to the cluster
     mean); it is reported as an uncertainty on the cluster MEAN velocity (sys_mean_kms) and, as a worst case, sigma_1d_floor_indep_kms refits sigma with
     the floor added in quadrature to every star as if it were independent (this can only lower sigma: a bound, not an estimate)."""
-    d0 = base.dropna(subset=['RA_ICRS', 'DE_ICRS', 'Plx', 'pmRA', 'pmDE', 'e_pmRA', 'e_pmDE', 'e_Plx'])
+    need = ['RA_ICRS', 'DE_ICRS', 'Plx', 'pmRA', 'pmDE', 'e_pmRA', 'e_pmDE', 'e_Plx']
+    require_columns(base, need)
+    d0 = base.dropna(subset=need)
     d0 = d0[d0['Plx'] > 0]
     notes = []
     epsi_k = next((k for k in EPSI_COLUMNS if k in d0), None)

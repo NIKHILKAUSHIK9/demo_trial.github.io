@@ -50,7 +50,9 @@ def run(stars, mass: float | None = TOTAL_MASS, sigma: float | None = SIGMA_1D, 
             sigma, rv = sigma or v['sigma_1d_kms'], v['rv_cluster_kms'] if rv is None else rv
         except (ValueError, KeyError) as e:
             notes.append(f'velocity dispersion unavailable: {e}')
-    if sigma:
+    if sigma and not out['r_hn_pc'] > 0:
+        notes.append('relaxation time skipped: all stars have the same position')
+    elif sigma:
         n = total_star_number(masses, m_t, n_unseen)
         out['relaxation'] = dict(DYN.relaxation_time(n, out['r_hn_pc'] * 4.0 / 3.0, float(sigma)), n_total=n, sigma=float(sigma))
         if log_age is not None:
@@ -89,7 +91,8 @@ def main(argv=None):
     if x:
         rows += [('sigma_1D', x['sigma'], 'km/s'), ('number of stars', x['n_total'], '', 'with the unseen ones'), ('relaxation time', x['t_relax_myr'], 'Myr'), ('age / relaxation time', x.get('age_over_trelax'))]
     if o:
-        rows += [('elongation', o['elongation']), ('angle to the orbit', o['angle_deg'], 'deg'), ('tail-like', o['tail_like'], '', 'hint only')]
+        rows += [('elongation', o['elongation']), ('angle to the orbit', o['angle_deg'], 'deg'), ('angle orbit - line of sight', o['los_angle_deg'], 'deg'),
+                 ('tail-like', 'cannot be judged' if o['los_degenerate'] else o['tail_like'], '', 'orbit close to the line of sight, where parallax errors stretch every cluster' if o['los_degenerate'] else 'hint only')]
     t = show(f'Dynamics: {name}', rows)
     say(*r['notes'], 'The mass is a lower limit, so tidal radius and relaxation time are too small.' if 'lower' in r['mass_source'] else None)
     write(r['msr'], a.out, f'{name}_mass_segregation.csv')

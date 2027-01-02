@@ -71,7 +71,7 @@ def main(argv=None):
     if not a.input or a.age is None:
         ap.error('needs an input file and --age')
     name = a.name or cluster_name(a.input)
-    r = run(pd.read_csv(a.input), a.age, a.mh, a.ebv, a.isochrone, a.handling, plx_zp=a.plx_zp, scale_dust=a.scale_dust, photsys=a.photsys, law=a.ext_law)
+    r = run(pd.read_csv(a.input), a.age, a.mh, a.ebv, a.isochrone, a.handling, plx_zp=EX.zero_point(a.plx_zp, a.input, name), scale_dust=a.scale_dust, photsys=a.photsys, law=a.ext_law)
     s, m, f = r['stars'], r['meta'], r['fit']
     t = show(f'Isochrone: {name}', EX.summary_rows(m) + [('logAge', a.age), ('MH', a.mh), ('handling', a.handling), ('isochrone', m['isochrone_source'])]
              + [(k, int(v)) for k, v in s['Star_Type'].value_counts().items()]

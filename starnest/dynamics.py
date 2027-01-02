@@ -5,8 +5,9 @@ TERMINOLOGY
   MST / MSR : minimum spanning tree = shortest set of edges connecting all points; MSR (mass-segregation ratio, Allison et al. 2009)
               Lambda = <l_random> / l_massive, where l is the MST length of the N most massive stars and <l_random> the mean over
               random N-star subsets. Lambda ~ 1: no segregation; Lambda > 1: massive stars are more concentrated than average.
-  r_t       : tidal radius, r_t^3 = G M / (2 (A - B)^2) (Oort constants A, B; the Galactic tide in the disc), pc.
-  t_relax   : (two-body) relaxation time ~ N / (8 ln N) * t_cross, t_cross = D / sigma_v  (Binney & Tremaine 2008). Compare with the
+  r_t       : tidal radius, r_t^3 = G M / (2 (A - B)^2) (Pinfield et al. 1998; Oort constants A, B; the Galactic tide in the disc), pc.
+  t_relax   : (two-body) relaxation time ~ N / (8 ln N) * t_cross, t_cross = D / sigma_v with the cluster DIAMETER D, as usual in open-cluster work
+              (Maciejewski & Niedzielski 2007). Binney & Tremaine (2008) define t_cross with the radius, which gives half this value. Compare with the
               cluster age: age >> t_relax means the cluster has had time to segregate dynamically (rather than being born so).
   tail check: do the member positions stretch along the orbit? (heuristic: angle between their principal axis and the orbit tangent)
 
@@ -25,7 +26,7 @@ from scipy.spatial.distance import pdist, squareform
 N_MASSIVE = (5, 10, 20, 40)     # sizes of the "most massive" subsets in the MSR sweep
 N_RANDOM = 100                  # random subsets per N (Allison et al. 2009)
 MSR_SEED = 42
-OORT_A, OORT_B = 15.3, -11.9    # km/s/kpc (Bovy 2017)
+OORT_A, OORT_B = 15.3, -11.9    # km/s/kpc (Bovy 2017, MNRAS 468, L63)
 G_PC_KMS2_MSUN = 4.30091e-3     # pc (km/s)^2 / Msun
 PC_PER_KMS_IN_MYR = 0.9778      # 1 pc / (km/s) = 0.9778 Myr
 D_FACTOR = 2.0                  # cluster diameter D = D_FACTOR x r_hm for the crossing time
@@ -61,7 +62,7 @@ def mass_segregation_ratio(xy: np.ndarray, mass: np.ndarray, n_massive=N_MASSIVE
         if nm < 2 or nm >= n:
             rows.append(dict(N=nm, l_massive=np.nan, l_random=np.nan, l_random_std=np.nan, Lambda=np.nan, Lambda_lo=np.nan, Lambda_hi=np.nan))
             continue
-        l_m = mst_length(xy[order[:nm]])
+        l_m = mst_length(xy[order[:nm]]) or np.nan              # all at one position: no ratio
         l_r = np.array([mst_length(xy[rng.choice(n, nm, replace=False)]) for _ in range(n_random)])
         mean, sd = float(l_r.mean()), float(l_r.std(ddof=1))
         rows.append(dict(N=nm, l_massive=l_m, l_random=mean, l_random_std=sd, Lambda=mean / l_m, Lambda_lo=(mean - sd) / l_m, Lambda_hi=(mean + sd) / l_m))
@@ -70,8 +71,8 @@ def mass_segregation_ratio(xy: np.ndarray, mass: np.ndarray, n_massive=N_MASSIVE
 
 def tidal_radius(mass_msun: float, a: float = OORT_A, b: float = OORT_B) -> float:
     """Tidal radius (pc): r_t = (G M / (2 (A - B)^2))^(1/3).
-    TERMINOLOGY: A, B = Oort constants (km/s/kpc); (A - B) = angular speed of the local circular orbit; the factor 2 is the disc-tide
-    approximation 4A(A-B) - kappa^2 ... reduced to the spec's form. Stars beyond r_t are lost to the Galaxy.
+    TERMINOLOGY: A, B = Oort constants (km/s/kpc); (A - B) = angular speed Omega of the local circular orbit. General form (King 1962): r_t^3 = G M / (4 Omega^2 - kappa^2)
+    = G M / (4 A (A - B)); for a flat rotation curve (A = -B) this is the formula used here. With A = 15.3, B = -11.9 the general form is 4 % smaller. Stars beyond r_t are lost to the Galaxy.
     WORKFLOW: 1) (A - B) in km/s/pc; 2) cube root of G M / (2 (A-B)^2)."""
     if mass_msun <= 0:
         raise ValueError('mass must be positive.')
@@ -95,7 +96,8 @@ def orbit_tail_check(ra, dec, plx_mas, pmra, pmde, rv_kms, xyz_members_pc: np.nd
     TERMINOLOGY: ra, dec (deg), plx_mas, pmra, pmde (mas/yr), rv_kms = the cluster's mean 6-D phase-space point; xyz_members_pc = member
     positions in heliocentric Galactic Cartesian axes (e.g. kinematics.kin3d(...)['P']); elongation = sqrt(largest / mean of the other two
     covariance eigenvalues); angle = angle between the principal axis and the orbit tangent (0 or 180 = aligned).
-    WORKFLOW: 1) galpy Orbit from the mean point; 2) integrate -t..+t Myr; 3) tangent at t=0 in heliocentric Galactic axes (galpy helioX/Y/Z);
+    WORKFLOW: 1) galpy Orbit from the mean point; 2) integrate today -> +t and today -> -t Myr (galpy puts the starting point at the FIRST time of the list, so one
+    run from -t to +t would place the cluster's present position 50 Myr in the past); 3) tangent at t=0 in heliocentric Galactic axes (galpy helioX/Y/Z);
     4) PCA of the member positions; 5) tail-like if elongation >= TAIL_ELONGATION_MIN and angle <= TAIL_ANGLE_MAX_DEG.
     Heuristic only: a real tail test needs the extended field, which the quality-cut member list does not contain.
     Requires galpy; raises RuntimeError when it is missing."""
@@ -105,12 +107,15 @@ def orbit_tail_check(ra, dec, plx_mas, pmra, pmde, rv_kms, xyz_members_pc: np.nd
         from galpy.potential import MWPotential2014
     except ImportError as e:
         raise RuntimeError(f'galpy is not installed ({e}); orbit / tail check skipped.')
-    o = Orbit([float(ra), float(dec), 1.0 / float(plx_mas), float(pmra), float(pmde), float(rv_kms)], radec=True, ro=R0_KPC, vo=V0_KMS)
-    ts = np.linspace(-t_myr, t_myr, n_steps) * u.Myr
-    o.integrate(ts, MWPotential2014)
-    hx, hy, hz = (np.asarray(f(ts)) * 1000.0 for f in (o.helioX, o.helioY, o.helioZ))       # kpc -> pc
-    path = np.column_stack([hx, hy, hz])
     mid = n_steps // 2
+
+    def leg(t_end):                                          # heliocentric path (pc) from today to t_end
+        o = Orbit([float(ra), float(dec), 1.0 / float(plx_mas), float(pmra), float(pmde), float(rv_kms)], radec=True, ro=R0_KPC, vo=V0_KMS)
+        t = np.linspace(0.0, t_end, mid + 1) * u.Myr
+        o.integrate(t, MWPotential2014)
+        return np.column_stack([np.asarray(f(t)) * 1000.0 for f in (o.helioX, o.helioY, o.helioZ)])       # kpc -> pc
+    path = np.vstack([leg(-t_myr)[::-1], leg(t_myr)[1:]])        # path[mid] = today
+    ts = np.linspace(-t_myr, t_myr, 2 * mid + 1)
     tangent = path[mid + 1] - path[mid - 1]
     tangent = tangent / np.linalg.norm(tangent)
     P = np.asarray(xyz_members_pc, float)
@@ -121,9 +126,9 @@ def orbit_tail_check(ra, dec, plx_mas, pmra, pmde, rv_kms, xyz_members_pc: np.nd
     elong = float(np.sqrt(w[2] / max(np.mean(w[:2]), 1e-12)))
     cosang = abs(float(np.dot(v[:, 2], tangent)))
     ang = float(np.degrees(np.arccos(np.clip(cosang, -1, 1))))
-    los = P.mean(0) / np.linalg.norm(P.mean(0))
+    los = path[mid] / np.linalg.norm(path[mid])              # Sun -> cluster, from the orbit at t = 0: P may be centred on the cluster, so it cannot give this direction
     los_ang = float(np.degrees(np.arccos(np.clip(abs(float(np.dot(tangent, los))), -1, 1))))
     degenerate = los_ang < TAIL_MIN_LOS_ANGLE_DEG
     return dict(elongation=elong, angle_deg=ang, los_angle_deg=los_ang, los_degenerate=bool(degenerate),
                 tail_like=bool(elong >= TAIL_ELONGATION_MIN and ang <= TAIL_ANGLE_MAX_DEG and not degenerate),
-                orbit_path_pc=path, t_myr=np.asarray(ts.value), orbit_tangent=tangent, principal_axis=v[:, 2])
+                orbit_path_pc=path, t_myr=ts, orbit_tangent=tangent, principal_axis=v[:, 2])

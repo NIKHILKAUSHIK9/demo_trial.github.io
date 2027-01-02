@@ -180,8 +180,6 @@ def run_cluster(client, api, c: dict, steps: list, out_root: str) -> dict:
                 p['filename'] = fname
             elif s == 'cmd':
                 p['members_filename'] = MEMBERS_FILE
-            elif s in ('velocities', 'dynamics') and (res.get('binaries') or {}).get('mass') and 'mass' not in p:
-                p['filename'] = MEMBERS_FILE; p['mass'] = res['binaries']['mass']['M_T']
             if s not in ('gmm', 'cmd'):
                 p.setdefault('filename', MEMBERS_FILE)
             if s == 'imf' and 'log_age' not in p:

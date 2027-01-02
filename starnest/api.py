@@ -59,6 +59,7 @@ MEMBERS_NAME = 'members_latest.csv'
 AV_PER_EBV = EXT.AV_PER_EBV
 COMPLETENESS_G50, COMPLETENESS_W = 17.2, 0.65                  # ASSUMED logistic curve: fallback only, used when no measured curve exists (assumed=True)
 KEEP_ROWS_MAX = 250000
+OTHER_FILE_DM_TOL = 0.5                                        # mag (25 % in distance): a file further away than this from the isochrone's own file cannot use that isochrone
 PAPER_MIME = dict(pdf='application/pdf', eps='application/postscript', tiff='image/tiff', png='image/png')
 SESSION_COOKIE = 'sn_sid'
 SESSION_MAX = 20                                               # sessions kept in memory (oldest idle one is dropped)
@@ -69,7 +70,7 @@ MAX_UPLOAD_MB = int(os.environ.get('STARNEST_MAX_UPLOAD_MB', 50))     # the publ
 def _new_state() -> dict:
     return dict(files={}, members=None, analysis=None, iso=None, parsec=None, imf_bins=None, imf_chi2=None, name='Cluster',
                 completeness=None, file_info={}, iso0=None, ext=None, gmm_diag=None, gmm_res=None, binaries=None, velocities=None, dynamics=None, isofit=None, imf_res=None, iso_stale=None, release=None, fit_min_override=None,
-                uploads={}, last_run=None)                     # uploads: name -> /upload-raw reply; last_run: the newest /run-gmm (GET /session gives both back after a page refresh)
+                gmm_zp=None, uploads={}, last_run=None)                     # uploads: name -> /upload-raw reply; last_run: the newest /run-gmm (GET /session gives both back after a page refresh)
 
 
 _SESSIONS: dict = {}                                           # sid -> {'s': state dict, 't': last use}
@@ -171,14 +172,41 @@ def get_rows(name: str) -> pd.DataFrame:
     return STATE['files'][name]
 
 
+DERIVED = ('binaries', 'velocities', 'dynamics', 'isofit', 'imf_res', 'imf_bins', 'imf_chi2', 'fit_min_override')       # results that depend on the analysis table
+
+
+def _forget_file(name: str):
+    """A file was replaced by another one of the same name: drop what was computed from the old content."""
+    if (STATE['analysis'] or {}).get('src') == name:
+        for k in ('analysis', 'iso', 'parsec', 'iso0', 'ext', 'iso_stale', *DERIVED):
+            STATE[k] = None
+    for k in ('binaries', 'velocities'):
+        if (STATE[k] or {}).get('file') == name:
+            STATE[k] = None
+    if (STATE['last_run'] or {}).get('filename') == name:                          # a page refresh must not bring the old run back
+        STATE['last_run'] = None
+
+
+def _of_file(key: str, name: str) -> dict:
+    """Stored result `key` (binaries | velocities) if it was computed from this very file, else {}."""
+    r = STATE[key]
+    return r if r is not None and r.get('file') == name else {}
+
+
 def analysis_rows(name: str) -> pd.DataFrame:
     a = STATE['analysis']
     if a is not None and a['src'] == name:
         return a['df']
     df = get_rows(name)
     if 'M_G_corr' not in df or 'bp_rp_corr' not in df:
-        d, _ = EXT.apply_extinction(df, mode='fixed', ebv_fixed=0.0)
-        df = d
+        given = next((c for c in ('MC_Mass', 'Mass', 'mass') if c in df), None)
+        try:
+            df, _ = EXT.apply_extinction(df, mode='fixed', ebv_fixed=0.0)
+        except ValueError as e:
+            if given is None:
+                raise HTTPException(400, f"'{name}': {e}")
+            df = df.assign(MC_Mass=pd.to_numeric(df[given], errors='coerce'), MC_Mass_src='user')       # a plain list of masses is enough for the mass function
+            return df
     return derive_columns(df)
 
 
@@ -220,6 +248,9 @@ async def upload_raw(file: UploadFile = File(...), release: str = Form('auto'), 
         raise HTTPException(400, f'Could not read CSV: {e}')
     if len(df) > KEEP_ROWS_MAX:
         raise HTTPException(413, f'File too large ({len(df)} rows > {KEEP_ROWS_MAX}).')
+    old = STATE['files'][name] if name in STATE['files'] else None
+    if old is not None and not old.equals(df):
+        _forget_file(name)
     STATE['files'][name] = df
     STATE['file_info'][name] = info
     reply = dict(filename=name, n_rows=len(df), release=info['release'], release_detected=info['release_detected'], schema=info['schema'],
@@ -289,6 +320,7 @@ def run_gmm(req: RunGmmReq):
 
     members, field = enrich(res.members), res.non_members
     STATE['members'], STATE['analysis'], STATE['iso'], STATE['parsec'] = members, None, None, None
+    STATE['gmm_zp'] = zp                                                      # one cluster, one zero-point: default of the isochrone step for this member list
     STATE['release'] = finfo.get('release')                                   # decides the isochrone passbands (photsys = 'auto')
     STATE['epoch'] = finfo.get('epoch')                                       # astrometric epoch of the raw file (J2016.0 / J2017.5), shown on kinematics outputs
     STATE['iso0'], STATE['ext'], STATE['iso_stale'] = None, None, None
@@ -355,6 +387,8 @@ def compute_cmd(req: ComputeCmdReq):
     allow_network=False (automatic refreshes): only cached IRSA / PARSEC values are used, nothing is requested from the shared servers."""
     p = req.model_dump(exclude_unset=True)
     members = get_rows(p['members_filename'])
+    if p.get('plx_zp') is None and p['members_filename'] == MEMBERS_NAME:
+        p['plx_zp'] = STATE['gmm_zp']                                         # not given: the zero-point of the membership step
     age, mh = float(p['age']), float(p.get('metallicity') or 0.0)
     mode = p.get('ebv_mode') or EXT.EBV_MODE
     handling = p.get('iso_extinction') or 'reddened'
@@ -456,7 +490,7 @@ def compute_cmd(req: ComputeCmdReq):
                 if c in prev['df']:
                     d[c] = prev['df'][c].to_numpy()
         else:                                                     # masses / distance changed: everything derived from them is stale
-            for k in ('binaries', 'velocities', 'dynamics', 'isofit', 'imf_res', 'imf_bins', 'imf_chi2', 'fit_min_override'):
+            for k in DERIVED:
                 STATE[k] = None
         STATE['analysis'] = dict(src=p['members_filename'], df=d)
         STATE['iso0'] = iso0                                # intrinsic (A_V=0) isochrone: G_lim -> mass conversion in /compute-imf
@@ -479,7 +513,7 @@ def compute_cmd(req: ComputeCmdReq):
     meta['dust_warning'] = None if meta['E_BV_edited'] else EXT.dust_warning(members, meta.get('mode'), meta['dust_corrected'])     # additive; None when E(B-V) is typed or |b| >= EXT.DUST_WARN_B_DEG
     if meta['dust_warning']:
         notes.append(meta['dust_warning'])
-    meta.update(engine='python', photsys=photsys, photsys_reason=photsys_why, note=' '.join(notes), workflow=wf, plot_space='reddened' if reddened else 'intrinsic', A_V_sent=av_send)
+    meta.update(engine='python', plx_zp=float(p.get('plx_zp') or 0.0), photsys=photsys, photsys_reason=photsys_why, note=' '.join(notes), workflow=wf, plot_space='reddened' if reddened else 'intrinsic', A_V_sent=av_send)
     out = dict(empirical=dict(color=d[cx].tolist(), mag=d[my].tolist(), star_type=d['Star_Type'].tolist(),
                               bprp_corr_ok=d['bprp_corr_ok'].tolist()),
                isochrone=isochrone, meta=meta, classification_counts=d['Star_Type'].value_counts().to_dict(),
@@ -577,7 +611,7 @@ def compute_imf(req: ImfReq):
     slope, se, icpt, r2 = m['fit_gamma'], m['fit_gamma_err'], m['fit_intercept'], m['binned']['r2']
     half = m['bin_width_dex'] / 2          # line spans the whole fitted range (bin edges), like the page
     xf = [float(cb['logM_center'].min()) - half, float(cb['logM_center'].max()) + half]
-    age = float(p.get('log_age') or 7.5)
+    age = float(p.get('log_age') or ((STATE['ext'] or {}).get('logAge') if a_src is not None else None) or IMF.IMF_LOGAGE_SPLIT)
     comp_c = STATE['completeness'] if a_src == MEMBERS_NAME else None      # measured curve belongs to the stage-1 member list only
     if comp_c is not None:
         cv = comp_c['curve'].dropna(subset=['fraction'])
@@ -652,14 +686,20 @@ def dl_imf_chi2():
 
 # ============================ Analysis endpoints: binaries, dynamics, velocities, likelihood fit, reliability ============================
 def _stage2(name: str):
-    """Analysis table + intrinsic isochrone + extinction meta, or a 400 that says which step is missing."""
+    """Analysis table + intrinsic isochrone + extinction meta, or a 400 that says which step is missing.
+    A file that is not the one of the isochrone step (e.g. an edited copy of the member list) may use that isochrone only if its stars are at the same distance."""
     d = analysis_rows(name)
     stale = _stale_isochrone_message()
     if stale:
         raise HTTPException(400, stale)
-    if STATE['iso0'] is None or STATE['ext'] is None:
+    ext = STATE['ext']
+    if STATE['iso0'] is None or ext is None:
         raise HTTPException(400, 'Run "Apply Extinction & Fetch PARSEC" first: this step needs the isochrone, DM and A_V.')
-    return d, STATE['iso0'], STATE['ext']
+    plx = (d['Plx'] - (ext.get('plx_zp') or 0.0)).median() if STATE['analysis']['src'] != name and 'Plx' in d else None
+    if plx is not None and not (plx > 0 and abs(5 * math.log10(1000.0 / plx) - 5 - ext['DM']) <= OTHER_FILE_DM_TOL):
+        raise HTTPException(400, f"The isochrone in memory belongs to '{STATE['analysis']['src']}' at {ext['d_pc']:.0f} pc, but the stars of '{name}' are at "
+                            + (f'{1000.0 / plx:.0f} pc' if plx > 0 else 'no valid distance') + '. Run "Apply Extinction & Fetch PARSEC" for this file first.')
+    return d, STATE['iso0'], ext
 
 
 def _clean_json(o):
@@ -736,7 +776,7 @@ def compute_binaries(req: BinariesReq):
     for c in ('Source', 'Gmag', 'BPmag', 'RPmag'):
         if c in d:
             out_tab.insert(0, c, d[c].to_numpy())
-    STATE['binaries'] = dict(table=out_tab, mass=mass, f_bin=f_bin, src=a_src)
+    STATE['binaries'] = dict(table=out_tab, mass=mass, f_bin=f_bin, src=a_src, file=p['filename'])
     if a_src is not None:                                                         # additive: makes the (unchecked) companion-mass option usable
         for c in ('MC_CompMass', 'is_binary', 'q'):
             a['df'][c] = tab[c].to_numpy()
@@ -775,7 +815,7 @@ def compute_velocities(req: VelocitiesReq):
     """Tangential velocities, v_out / v_az, ML velocity dispersion (kinematics.compute_velocities)."""
     p = req.model_dump(exclude_unset=True)
     d = _zp_frame(_vetted_only(analysis_rows(p['filename'])))
-    mass = p.get('mass') or ((STATE['binaries'] or {}).get('mass') or {}).get('M_T')
+    mass = p.get('mass') or (_of_file('binaries', p['filename']).get('mass') or {}).get('M_T')
     try:
         r = KIN.compute_velocities(d, eta=float(p.get('eta', KIN.ETA_VIRIAL)), plx_mode=p.get('plx_mode') or KIN.VEL_PLX_MODE,
                                    epsi_max=p.get('epsi_max', KIN.EPSI_MAX), perspective=p.get('perspective', True) is not False,
@@ -786,7 +826,7 @@ def compute_velocities(req: VelocitiesReq):
                                    epoch=STATE.get('epoch'))
     except ValueError as e:
         raise HTTPException(400, str(e))
-    STATE['velocities'] = r
+    STATE['velocities'] = dict(r, file=p['filename'])
     return _clean_json(r)
 
 
@@ -797,8 +837,12 @@ def compute_dynamics(req: DynamicsReq):
     d = _zp_frame(analysis_rows(p['filename']))
     if 'MC_Mass' not in d:
         raise HTTPException(400, 'No MC_Mass column: run "Apply Extinction & Fetch PARSEC" first.')
-    bt = STATE['binaries']
-    masses = best_masses(d, None if bt is None else bt['table'])
+    try:
+        KIN.require_columns(d, ('RA_ICRS', 'DE_ICRS', 'Plx'))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    bt = _of_file('binaries', p['filename'])
+    masses = best_masses(d, bt.get('table'))
     ra, dec = d['RA_ICRS'].to_numpy(float), d['DE_ICRS'].to_numpy(float)
     if ra.max() - ra.min() > 180:
         ra = np.where(ra < 180, ra + 360, ra)
@@ -806,23 +850,25 @@ def compute_dynamics(req: DynamicsReq):
     tx, ty = KIN.tangent_offsets(ra, dec)
     xy = np.column_stack([tx, ty]) * d_pc
     msr = DYN.mass_segregation_ratio(xy, masses, p.get('n_massive') or DYN.N_MASSIVE, int(p.get('n_random', DYN.N_RANDOM)))
-    m_t = p.get('mass') or ((bt or {}).get('mass') or {}).get('M_T') or float(np.nansum(masses))
-    out = dict(msr=msr.to_dict('records'), mass_msun=float(m_t), mass_source='user' if p.get('mass') else ('binaries.M_T' if (bt or {}).get('mass') else 'sum of observed MC_Mass (lower limit)'),
+    m_t = p.get('mass') or (bt.get('mass') or {}).get('M_T') or float(np.nansum(masses))
+    out = dict(msr=msr.to_dict('records'), mass_msun=float(m_t), mass_source='user' if p.get('mass') else ('binaries.M_T' if bt.get('mass') else 'sum of observed MC_Mass (lower limit)'),
                r_t_pc=DYN.tidal_radius(float(m_t)), d_pc=d_pc, notes=[])
     r_hn = KIN.half_number_radius_pc(ra, dec, d_pc)
     out['r_half_number_pc'] = r_hn
-    vel = STATE['velocities']
+    vel = _of_file('velocities', p['filename']) or None
     if vel is None and p.get('sigma_1d') is None:
         try:
             vel = KIN.compute_velocities(_vetted_only(d), n_boot=100)
         except ValueError as e:
             out['notes'].append(f'velocity dispersion unavailable: {e}')
     sig = p.get('sigma_1d') or (vel or {}).get('sigma_1d_kms')
-    if sig:
-        n_un = ((bt or {}).get('mass') or {}).get('N_unseen')
+    if sig and not r_hn > 0:
+        out['notes'].append('relaxation time skipped: all stars have the same position')
+    elif sig:
+        n_un = None if p.get('mass') else (bt.get('mass') or {}).get('N_unseen')          # a typed mass: number of stars = mass / mean observed mass
         n_tot = int(p.get('n_total') or total_star_number(masses, m_t, n_un))
         out['relaxation'] = DYN.relaxation_time(n_tot, r_hn * 4.0 / 3.0, float(sig))
-        age = (STATE['ext'] or {}).get('logAge')
+        age = (STATE['ext'] or {}).get('logAge') if (STATE['analysis'] or {}).get('src') == p['filename'] else None
         if age is not None:
             out['relaxation']['age_myr'] = float(10 ** age / 1e6)
             out['relaxation']['age_over_trelax'] = float(10 ** age / 1e6 / out['relaxation']['t_relax_myr'])

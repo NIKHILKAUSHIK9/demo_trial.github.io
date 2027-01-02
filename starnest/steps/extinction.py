@@ -14,7 +14,7 @@ EXAMPLE
 from __future__ import annotations
 
 from .. import extinction_isochrone as EXT
-from ._terminal import cluster_name, finish, options, say, show, write
+from ._terminal import cluster_name, earlier, finish, options, say, show, write
 
 # ===================== RUN SETTINGS =====================
 INPUT_FILE = ''                     # members CSV with RA_ICRS, DE_ICRS, Plx, Gmag, BPmag, RPmag
@@ -42,10 +42,15 @@ def summary_rows(m: dict) -> list:
 
 def add_options(ap):
     ap.add_argument('--ebv', default=E_BV, help="number, 'irsa', 'center' or 'per_star'")
-    ap.add_argument('--plx-zp', type=float, default=PARALLAX_ZERO_POINT, help='parallax zero-point (mas)')
+    ap.add_argument('--plx-zp', type=float, default=None, help='parallax zero-point (mas; default: the one of membership.py, else PARALLAX_ZERO_POINT)')
     ap.add_argument('--scale-dust', action='store_true', default=SCALE_DUST, help='scale the map value to the distance of the cluster')
     ap.add_argument('--photsys', default='auto', choices=('auto', 'gaiaEDR3', 'gaiaDR4'), help='Gaia passbands (auto: from the columns of the file)')
     ap.add_argument('--ext-law', default=None, choices=('cmd', 'fixed'), help='extinction law (default: cmd, colour-dependent)')
+
+
+def zero_point(given, path: str, name: str) -> float:
+    """One cluster, one zero-point: the typed value, else the value of the membership step (its summary beside the input file), else PARALLAX_ZERO_POINT."""
+    return float(given if given is not None else earlier(path, name, 'membership').get('plx_zp', PARALLAX_ZERO_POINT))
 
 
 def main(argv=None):
@@ -56,7 +61,7 @@ def main(argv=None):
     if not a.input:
         ap.error('no input file')
     name = a.name or cluster_name(a.input)
-    d, m = run(pd.read_csv(a.input), a.ebv, a.plx_zp, a.scale_dust, a.photsys, a.ext_law)
+    d, m = run(pd.read_csv(a.input), a.ebv, zero_point(a.plx_zp, a.input, name), a.scale_dust, a.photsys, a.ext_law)
     t = show(f'Extinction: {name}', summary_rows(m))
     say(m.get('irsa_fallback'), m['photsys_warning'], EXT.dust_warning(d, m['mode'], m['dust_corrected']))
     write(d, a.out, f'{name}_extinction.csv')

@@ -435,7 +435,7 @@ def load_gaia_csv(file_or_path, release='auto', plx_correction='auto', phot_offs
     raw = pd.read_csv(io.StringIO(text), low_memory=False)
     df, info = adapt(raw, release)
     keep = [c for c in DR4_TEXT_KEEP if c in df.columns]
-    num = df.drop(columns=keep).apply(pd.to_numeric, errors='coerce')
+    num = df.drop(columns=keep).apply(pd.to_numeric, errors='coerce').replace([float('inf'), float('-inf')], float('nan'))
     for c in keep:
         num[c] = df[c]
     df = num[[c for c in df.columns]]                  # original column order

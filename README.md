@@ -556,7 +556,7 @@ defaults:
   gmm: {distance_lit: 546, half_width: 110}                             # the same window for every run
   cmd: {age: 8.45, metallicity: 0.01, ebv_mode: fixed, ebv: 0.14}       # the same isochrone input
 clusters:
-  - {name: UPK_185__DR3,        csv: UPK_185_DR3_raw.csv, gmm: {plx_zp: -0.017}, cmd: {plx_zp: -0.017}}              # DR3 zero-point; DR4 is corrected star by star
+  - {name: UPK_185__DR3,        csv: UPK_185_DR3_raw.csv, gmm: {plx_zp: -0.017}}              # DR3 zero-point, used by every later step; DR4 is corrected star by star
   - {name: UPK_185__DR4,        csv: UPK_185_DR4_raw.csv}
   - {name: UPK_185__DR4_as_DR3, csv: UPK_185_DR4_raw.csv, phot_offset: dr3_equivalent, gmm: {quality_preset: dr3}}   # DR4 data, DR3 cuts and DR3 magnitude scale
 ```
@@ -617,7 +617,7 @@ Typical use in the web app: upload the CSV on the **Membership** tab, run the an
 | `HALF_WIDTH_PC` (`Half_Width`) | web page: empty = calculated; Python, command line, API: 195.5 pc | Half-width of the window | keep `abs(1000/(Plx - zp) - Dist_Lit) < Half_Width` |
 | `HALF_WIDTH_NSIG` | 5 | Calculated half width: how many sigma of the member parallaxes the window reaches (sigma = larger of their robust scatter and their median error) | see "How the half width is calculated" below |
 | `WINDOW_LOSS_WARN` | 0.10 | Window check: of the quality-cut stars that agree with the members in proper motion and parallax (at any distance), the share outside the window, chance matches of field stars subtracted | from 10 % on the page warns and suggests a window that holds them |
-| `PLX_ZP` (`Plx ZP`) | 0.0 mas | Parallax zero-point offset; the Gaia DR3 global value is about -0.017 mas [4] | distance = `1000 / (Plx - zp)` |
+| `PLX_ZP` (`Plx ZP`) | 0.0 mas | Parallax zero-point offset; the Gaia DR3 global value is about -0.017 mas [4] | distance = `1000 / (Plx - zp)`. The value of the membership step is used by all later steps (web page, batch run and single codes) unless you type another one there |
 | `CUTOFF` (`PMemb Cutoff`) | 0.5 | Membership probability limit | member: `PMemb >= cutoff`; non-member: `PMemb <= 1 - cutoff` |
 | `FEATURES` | pmRA, pmDE, Plx | Dimensions of the mixture | standardised as `(x - median) / std` |
 | `K_DEFAULT` (`GMM Components K`) | `None` = auto | Number of Gaussians | auto: fit K = 2 to 6 and keep the lowest BIC; or force one value |
@@ -804,12 +804,12 @@ Outputs: x, y, z, distance and `e_Plx/Plx` per star; the residual proper motion 
 | Parameter | Default | What it is |
 |---|---|---|
 | `VEL_PLX_MODE` (`plx_mode`) | `star` | `star`: v = 4.74 mu / plx with the parallax of each star; `cluster`: one parallax for all |
-| `PERSPECTIVE_CORRECTION`, `MIN_RV_STARS` | True, 3 | Removes the apparent expansion caused by the radial motion; needs at least 3 stars with radial velocity |
+| `PERSPECTIVE_CORRECTION`, `MIN_RV_STARS` | True, 3 | Removes the apparent expansion caused by the radial motion and by the turning of the east and north directions across the field. Exact for wide fields; first-order formulas [41] leave up to 0.4 km/s at the edge of Melotte 111. The radial part needs at least 3 stars with radial velocity |
 | `EPSI_MAX` | 1.0 mas | Largest astrometric excess noise; skipped without the column |
 | `N_BOOT_KIN` | 500 | Bootstrap resamples for the errors of v_out, v_az and sigma_1D |
 | `DELTA_BIC_MIN` | 10 | The second, broad group (binaries, non-members) is accepted only when BIC improves by more than this |
 | `MIN_STARS_DISP` | 8 | Fewer stars: no dispersion |
-| `ETA_VIRIAL` | 10 | `sigma_vir^2 = G M / (eta r_hm)` |
+| `ETA_VIRIAL` | 10 | `sigma_vir^2 = G M / (eta r_hm)` with the projected half-number radius of the members |
 | `PM_ERR_INFLATION` (`pm_err_inflation`) | 1.0 | Factor on the proper-motion errors, for a test: the formal DR4 errors are usually too small by 1.05 to 1.3 [26] |
 
 **Binaries and total mass**
@@ -826,11 +826,12 @@ Outputs: x, y, z, distance and `e_Plx/Plx` per star; the residual proper motion 
 
 | Parameter | Default | What it is |
 |---|---|---|
-| `N_MASSIVE` | 5, 10, 20, 40 | Numbers of heaviest stars for Lambda_MSR |
+| `N_MASSIVE` | 5, 10, 20, 40 | Numbers of heaviest stars for Lambda_MSR [42] |
 | `N_RANDOM` | 100 | Random groups of the same size to compare with |
-| `OORT_A`, `OORT_B` | 15.3, -11.9 km/s/kpc | Galactic rotation in the tidal radius |
-| `SIGMA_3D_FACTOR` | sqrt(3) | sigma_1D to the 3-D velocity in the relaxation time |
-| `ORBIT_T_MYR` | 50 Myr | Orbit forward and backward (galpy, MWPotential2014) |
+| `OORT_A`, `OORT_B` | 15.3, -11.9 km/s/kpc [44] | Galactic rotation in the tidal radius, `r_t^3 = G M / (2 (A - B)^2)` [43]. The general form `G M / (4 A (A - B))` gives a radius 4 % smaller |
+| `SIGMA_3D_FACTOR`, `D_FACTOR` | sqrt(3), 2 | Relaxation time `N / (8 ln N) x D / sigma_3D` with the cluster diameter D [45]. With the radius in place of the diameter, as in some textbooks, it is half as long |
+| `ORBIT_T_MYR` | 50 Myr | Orbit from today forward and backward (galpy, MWPotential2014 [46]) |
+| `TAIL_MIN_LOS_ANGLE_DEG` | 30 deg | If the orbit runs closer than this to the line of sight, the tail check gives no verdict: parallax errors stretch every cluster along that line |
 
 **Membership reliability (`gmm.py`)**: `N_RESAMPLE` = 100 draws within the Gaia errors; HDBSCAN with at least `HDBSCAN_MIN_CLUSTER_SIZE` = 10 stars per group.
 
@@ -839,6 +840,7 @@ Outputs: x, y, z, distance and `e_Plx/Plx` per star; the residual proper motion 
 | Parameter | Default | Meaning |
 |---|---|---|
 | `MAX_UPLOAD_MB` (`STARNEST_MAX_UPLOAD_MB`) | 50 | Largest accepted upload |
+| `OTHER_FILE_DM_TOL` | 0.5 mag | A file other than the one of the isochrone step may use that isochrone only if its stars are at the same distance within this limit. Total mass and velocity dispersion are never taken from another file |
 | `SESSION_MAX`, `SESSION_TTL_S` | 20, 6 h | Visitor sessions kept in memory, and idle time before one is dropped; every visitor has a private state |
 | `STARNEST_NO_PROXY`, `STARNEST_PROXY`, `STARNEST_IPV4_ONLY` | environment variables | Network switches for IRSA and CMD calls: ignore the system proxy, force a proxy URL, use IPv4 only |
 
@@ -912,9 +914,9 @@ What is known about the failures:
 
 - **Distance.** DR3 (zero-point -0.017 mas) gives the larger distance in all six clusters. Stars that are in both member lists show a common offset of about 8 to 9 micro-arcsec between the two calibrated parallax scales, as large as the documented systematic errors (DR4 8.0, DR3 11.6 micro-arcsec). The limits used statistical errors only, so a cluster with a statistical parallax error below about 8 micro-arcsec cannot pass (Haffner 14, NGC 2910, Ruprecht 147). This is a weakness of the limits, not evidence against one of the releases. A later comparison needs a systematic term, fixed in advance.
 - **Velocity dispersion.** The difference comes mostly from different member lists and from the DR3 proper-motion errors, which are about 3 times larger (Haffner 14, common members only: 0.78 against 0.65 km/s). Larger DR4 errors (factor 1.05 to 1.3) do not remove it: 2.8 sigma remain in the best case.
-- **Close to the Galactic plane** (NGC 2910 b = -1.2, UBC 52 b = +1.5, Haffner 14 b = -2.1 deg). The dust map gives the whole Galactic column: A_V = 5.0 for NGC 2910, where the CMD prefers 0.75 and the literature gives E(B-V) = 0.22. Masses, A_G and isochrone distances are then unreliable, and another E(B-V) changes the slope by 1 to 2. Use the slopes of such clusters only to compare DR3 with DR4. The app shows a warning (`dust_warning`). The isochrone distance of NGC 2910 in DR4 also failed its limit (7.52).
+- **Close to the Galactic plane** (NGC 2910 b = -1.2, UBC 52 b = +1.5, Haffner 14 b = -2.1 deg). The dust map gives the whole Galactic column: A_V = 5.0 for NGC 2910, where the CMD prefers 0.75 and the literature gives E(B-V) = 0.22 [40]. Masses, A_G and isochrone distances are then unreliable, and another E(B-V) changes the slope by 1 to 2. Use the slopes of such clusters only to compare DR3 with DR4. The app shows a warning (`dust_warning`). The isochrone distance of NGC 2910 in DR4 also failed its limit (7.52).
 - **Haffner 14.** The CMD fixes neither age nor A_V: the fit runs to the edge of the age range with 100 % binaries (`f_bin_pegged`, `fit_valid`). The age of 8.6 is a literature value; do not use the absolute masses.
-- **UPK 545.** The extinction from the CMD (A_G = 0.204) and from Gaia's GSP-Phot (0.535) disagree by 3.3 sigma; a free fit prefers A_V near 0. The cause is not known.
+- **UPK 545.** The extinction from the CMD (A_G = 0.204) and from Gaia's GSP-Phot (0.535) disagree by 3.3 sigma; a free fit prefers A_V near 0. The cause is not known. **The age used in these runs, log(age/yr) = 8.91, is probably wrong.** Fifteen published catalogues give 7.4 to 8.1, and the nearest match is 7.91 at 342 pc (Tarricq et al. 2022 [39]), which points to a typing error of one digit. In a test on these data the age 8.2 also fitted better than 8.91 (BIC lower by 32 in DR4 and by 10 in DR3). Repeat the isochrone, the masses and the mass function with an age near 7.9 before you use them.
 - **NGC 2910 and Melotte 111.** The fitted A_V sits at the edge of its range (`av_pegged`), and the DR4 isochrone distance of NGC 2910 changes from 1601 to 1244 pc when [M/H] goes from 0 to 0.20. Agreement with the parallax distance is weak evidence there, because the fit starts from the parallax.
 - **Melotte 111 and Ruprecht 147.** The DR3 completeness limit of Melotte 111 (G = 10.5) is not plausible, so its slope was compared in the common mass range. Ruprecht 147 was run again with a window of +-60 pc, because the first window let field stars in; its mass function has only one complete bin.
 
@@ -998,7 +1000,31 @@ What the tests cover, among others: both releases and both families of column na
 
 **Paper.** Our photometric and kinematic study of six open clusters (Haffner 14, Melotte 111, NGC 2910, Ruprecht 147, UBC 52, UPK 545) is in preparation and has no journal reference or DOI yet. It is listed under `references` in `CITATION.cff` as an unpublished working paper and is not the preferred citation. When it is published, move it to `preferred-citation`.
 
-**Data and models.** Cite the data and model papers of the stages you use (section 17): Gaia [1-5], for DR4 also [25, 26], PARSEC [10-12], the dust map [7-8] and the cluster reference COCD [20].
+**Data and models.** Cite the data and model papers of the stages you use (section 17): Gaia [1-5], for DR4 also [25, 26], PARSEC [10-12], the dust map [7-8] and the sources of your cluster parameters. For the clusters of our study these are listed next.
+
+### Where the cluster parameters come from
+
+Every value was compared with the published catalogues collected in the Unified Cluster Catalogue [38]. COCD [20], named as the only source in earlier versions, lists three of the six clusters and explains only the values marked below.
+
+| Cluster | Value | Source |
+|---|---|---|
+| Haffner 14 | distance 4800 pc, proper motion (-1.82, 1.73) mas/yr, radius 3.7 arcmin | Bisht et al. 2020 [27] |
+| Melotte 111 | distance 87 pc | Kharchenko et al. 2005, COCD [20] |
+| NGC 2910 | distance 1220 pc, log(age/yr) 8.017 | Almeida et al. 2023 [13] |
+| Ruprecht 147 | log(age/yr) 9.3, [Fe/H] 0.16, E(B-V) 0.08 | Gaia Collaboration, Babusiaux et al. 2018 [28] |
+| | distance 291 pc | Curtis et al. 2013 [29] |
+| | position, radius 1.23 deg | Kharchenko et al. 2005, COCD [20] |
+| UBC 52 | position | Castro-Ginard et al. 2019 [30] |
+| | distance 2325 pc | Cantat-Gaudin & Anders 2020 [31] (2324 pc) |
+| | log(age/yr) 8.8 | Dias et al. 2021 [32] (8.794) |
+| UPK 545 | position | Sim et al. 2019 [19] |
+| | [Fe/H] 0.121 | Dias et al. 2021 [32] |
+| 25 clusters from Gaia DR4 | position, distance, proper motion | Hunt et al. 2026 [33] (CCATS 26.1) |
+| | first value of log(age/yr), then fitted to the CMD | Hunt & Reffert 2024 [34] |
+| | first value of E(B-V) | median of Hunt & Reffert 2024 [34], Cavallo et al. 2024 [35] and Dias et al. 2021 [32] |
+| | [Fe/H] | Fu et al. 2022 [36] (LAMOST) or Dias et al. 2021 [32]; 0 where neither has the cluster |
+
+No source is confirmed yet for the age and [Fe/H] of Haffner 14 (8.6, 0.22), the age of Melotte 111 (750 Myr), the [Fe/H] of NGC 2910 (0.20) and the distance and age of UPK 545 (341 pc, 8.91). Check these before you use them; the age of UPK 545 is discussed in section 12. The centres that the app marks on the sky map are those of Cantat-Gaudin et al. 2020 [37].
 
 ### Relation to Almeida et al. (2023)
 
@@ -1006,7 +1032,7 @@ The binary-aware mass method (`binaries.py`) is **inspired by** Almeida, Monteir
 
 | Step | Almeida et al. 2023 | StarNest |
 |---|---|---|
-| Cluster parameters | Age, distance, extinction and [Fe/H] taken from the Dias et al. 2021 catalogue, updated with Gaia eDR3 | Membership by the GMM of this app; E(B-V) from the IRSA dust map; age from the user (or the likelihood fit) |
+| Cluster parameters | Age, distance, extinction and [Fe/H] taken from the Dias et al. 2021 catalogue, updated with Gaia eDR3 | Membership by the GMM of this app; E(B-V) from the IRSA dust map; age and [M/H] from the user (several ages can be compared by BIC, `fit_isochrone_ages`) |
 | Synthetic cluster | Gaia photometric errors are added to the synthetic stars | No photometric errors are added |
 | Binary fraction in `M_T` | Measured from the observed stars | The assumed input `F_BIN` (0.5) |
 | Present-day mass function | Two-part segmented line fitted to a Sturges-binned histogram | Truncated power-law maximum likelihood above a measured completeness limit (one slope, bootstrap error); the binned fit is kept for comparison |
@@ -1037,10 +1063,30 @@ Results from StarNest are therefore not expected to reproduce numbers published 
 17. Bohlin R. C., Hubeny I., Rauch T., 2020, AJ 160, 21 (CALSPEC / Vega reference spectrum).
 18. Astropy Collaboration, 2022, ApJ 935, 167; Ginsburg A. et al., 2019, AJ 157, 98 (astroquery).
 19. Sim G. et al., 2019, J. Korean Astron. Soc. 52, 145 (the UPK cluster catalogue; source of the example cluster).
-20. Kharchenko N. V., Piskunov A. E., Roser S., Schilbach E., Scholz R.-D., 2005, A&A 438, 1163 (COCD, the Catalogue of Open Cluster Data; the "Cluster parameters: COCD" label in the app footer). Note that COCD (2005) predates the UPK and UBC cluster discoveries, so it cannot be the source of parameters for those clusters.
+20. Kharchenko N. V., Piskunov A. E., Roser S., Schilbach E., Scholz R.-D., 2005, A&A 438, 1163 (COCD, the Catalogue of Open Cluster Data).
 21. Cummings J. D., Kalirai J. S., Tremblay P.-E., Ramirez-Ruiz E., Choi J., 2018, ApJ 866, 21 (initial-final mass relation).
 22. Bonifacio P., Monai S., Beers T. C., 2000, AJ 120, 2065 (dust in front of a source from the total SFD column, h = 125 pc).
 23. Green G. M. et al., 2019, ApJ 887, 93 (Bayestar19 three-dimensional dust map).
 24. Alonso-Santiago J. et al., 2021, A&A 656, A149 (Stock 2: reddening, age and [Fe/H] from spectroscopy).
 25. Gaia Collaboration, 2026, arXiv:2612.06191 (Gaia DR4: content and properties).
 26. Hernandez J. et al., 2026, arXiv:2612.03167 (Gaia DR4: the astrometric solution; parallax bias, proper-motion systematics).
+27. Bisht D. et al., 2020, MNRAS 494, 607 (Haffner 14).
+28. Gaia Collaboration, Babusiaux C. et al., 2018, A&A 616, A10 (Gaia DR2 Hertzsprung-Russell diagrams; Ruprecht 147 = NGC 6774).
+29. Curtis J. L. et al., 2013, AJ 145, 134 (Ruprecht 147).
+30. Castro-Ginard A. et al., 2019, A&A 627, A35 (discovery of UBC 52).
+31. Cantat-Gaudin T., Anders F., 2020, A&A 633, A99 (distances from Gaia DR2).
+32. Dias W. S. et al., 2021, MNRAS 504, 356 (parameters of 1743 clusters from Gaia DR2).
+33. Hunt E. L. et al., 2026, arXiv:2612.39517 (CCATS 26.1, cluster catalogue from Gaia DR4; Zenodo 25562149).
+34. Hunt E. L., Reffert S., 2023, A&A 673, A114 (the look-up in the app); 2024, A&A 686, A42.
+35. Cavallo L. et al., 2024, AJ 167, 12.
+36. Fu X. et al., 2022, A&A 668, A4 (LAMOST spectroscopy).
+37. Cantat-Gaudin T. et al., 2020, A&A 640, A1 (ages and distances of about 2000 clusters).
+38. Perren G. I. et al., 2023, MNRAS 526, 4107 (Unified Cluster Catalogue, https://ucc.ar).
+39. Tarricq Y. et al., 2022, A&A 659, A59.
+40. Giorgi E. E. et al., 2015, arXiv:1504.01675 (NGC 2910: E(B-V) 0.22 +- 0.01).
+41. van Leeuwen F., 2009, A&A 497, 209.
+42. Allison R. J. et al., 2009, MNRAS 395, 1449 (mass segregation ratio).
+43. Pinfield D. J. et al., 1998, MNRAS 299, 955; general form: King I., 1962, AJ 67, 471 (tidal radius).
+44. Bovy J., 2017, MNRAS 468, L63 (Oort constants).
+45. Maciejewski G., Niedzielski A., 2007, A&A 467, 1065 (relaxation time as used for open clusters).
+46. Bovy J., 2015, ApJS 216, 29 (galpy).
